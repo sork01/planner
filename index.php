@@ -74,7 +74,55 @@ $displayName = htmlspecialchars($user['display_name']);
             .text-zinc-100, .text-zinc-200, .text-zinc-300, .text-zinc-400, .text-white { color: black !important; }
             .cal-event { break-inside: avoid; }
         }
-    </style>
+    
+/* =================================================================================================
+ * MOBILE / TOUCH
+ *
+ * Icon buttons in this app measured well under a fingertip at a 390px viewport (see the note at the
+ * end of this block for the sizes actually found). Everything here is behind `pointer: coarse`, so
+ * a mouse-driven browser keeps the compact layout at any window size — this changes phones and
+ * tablets only.
+ * ============================================================================================== */
+
+@media (pointer: coarse) {
+    /* min-width as well as min-height: the offenders here are square icon buttons, so raising only
+       the height would leave them just as hard to hit. */
+    button,
+    [role="button"] {
+        min-height: 36px;
+        min-width: 36px;
+    }
+
+    /* 16px is the threshold below which iOS Safari zooms the page in when a field takes focus, and
+       the user then has to pinch back out. `input:not([type])` is in the list because an <input>
+       with no type attribute IS a text field and `input[type="text"]` does not match it. */
+    input:not([type]),
+    input[type="text"],
+    input[type="number"],
+    input[type="search"],
+    input[type="password"],
+    input[type="email"],
+    input[type="date"],
+    input[type="tel"],
+    input[type="url"],
+    select,
+    textarea {
+        /* !important because these apps style their fields through an ID selector
+           (#search-input and friends), which outranks an attribute selector. */
+        font-size: 16px !important;
+        min-height: 40px;
+    }
+
+    /* Checkboxes and radios render at 13x13 by default. */
+    input[type="checkbox"],
+    input[type="radio"] {
+        min-width: 24px;
+        min-height: 24px;
+    }
+}
+
+/* Sizes found on this page at 390px: 31 sidebar buttons at 16x16, header icon buttons at 28x28, Logout at 46x20 */
+</style>
 </head>
 <body class="bg-zinc-950 text-zinc-100 min-h-screen flex flex-col">
 
