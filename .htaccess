@@ -12,5 +12,10 @@ Options -Indexes
     Header always set Content-Security-Policy "default-src 'self'; script-src 'self' https://cdn.tailwindcss.com 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'"
     Header always set Strict-Transport-Security "max-age=31536000; includeSubDomains"
     Header always set X-Content-Type-Options "nosniff"
-    Header always set X-Frame-Options "DENY"
+    # Framing relaxed from DENY to same-origin on 2026-09-03, so this app can run in a window
+    # in SorkOS (/os/). Clickjacking is still blocked: only THIS origin may frame it, and no
+    # app here serves attacker-controlled HTML (filedrop is attachment-only and 403 on direct
+    # access; spfb refuses inline text/html). api.php and spfb's share.php keep DENY in PHP,
+    # and sso stays DENY entirely. See www/os/AGENTS.md.
+    Header always set X-Frame-Options "SAMEORIGIN"
 </IfModule>
