@@ -253,3 +253,221 @@ function icsContentError($body, $contentType, $url) {
 function googleFeedHint() {
     return 'In Google Calendar go to Settings, pick the calendar, open "Integrate calendar" and copy the "Public address in iCal format" (it ends in .ics).';
 }
+
+/**
+ * Parse ICS text into event records. Lifted out of api.php unchanged so that the
+ * one-off import and a linked calendar's re-sync cannot drift apart, and so the
+ * parser is reachable from a unit test at all.
+ */
+function parseIcs($icsData, $importSource = null) {
+    $icsData = preg_replace('/\r?\n[ \t]/', '', $icsData);
+    $parsed = [];
+    $lines = preg_split('/\r?\n/', $icsData);
+    $inEvent = false;
+    $current = [];
+    foreach ($lines as $line) {
+        $line = rtrim($line);
+        if ($line === '') continue;
+        if ($line === 'BEGIN:VEVENT') {
+            $inEvent = true;
+            $current = ['type' => 'task', 'color' => 'violet', 'all_day' => false, 'completed' => false, 'recurrence' => 'none', 'end_date' => null, 'recurrence_interval' => 1, 'recurrence_byday' => null];
+            if ($importSource) $current['import_source'] = $importSource;
+        } elseif ($line === 'END:VEVENT') {
+            $inEvent = false;
+            if (!empty($current['title']) && !empty($current['date'])) {
+                $current['id'] = uniqid('evt_', true);
+                $current['created_at'] = date('Y-m-d H:i:s');
+                $parsed[] = $current;
+            }
+            $current = [];
+        } elseif ($inEvent) {
+            $colonPos = strpos($line, ':');
+            if ($colonPos === false) continue;
+            $propPart = substr($line, 0, $colonPos);
+            $val = substr($line, $colonPos + 1);
+            $propUpper = strtoupper(strtok($propPart, ';'));
+            if ($propUpper === 'SUMMARY') {
+                $current['title'] = rtrim(str_replace(['\\n', '\\N', "\r\n", "\n", "\r"], ' ', $val));
+            } elseif ($propUpper === 'DESCRIPTION') {
+                $current['description'] = rtrim(str_replace(['\\n', '\\N', "\r\n", "\n", "\r"], ' ', $val));
+            } elseif ($propUpper === 'DTSTART') {
+                $isDateOnly = stripos($propPart, 'VALUE=DATE') !== false;
+                $isUtc = substr($val, -1) === 'Z';
+                $tzid = null;
+                if (preg_match('/TZID=([^;:]+)/i', $propPart, $tzMatch)) {
+                    $tzid = $tzMatch[1];
+                }
+                $val = rtrim($val, 'Z');
+                if ($isDateOnly) {
+                    $current['date'] = substr($val, 0, 4) . '-' . substr($val, 4, 2) . '-' . substr($val, 6, 2);
+                    $current['all_day'] = true;
+                } else {
+                    if ($isUtc || $tzid) {
+                        $dtStr = substr($val, 0, 4) . '-' . substr($val, 4, 2) . '-' . substr($val, 6, 2) . ' ' . substr($val, 9, 2) . ':' . substr($val, 11, 2) . ':' . substr($val, 13, 2);
+                        $dt = new DateTime($dtStr, $isUtc ? new DateTimeZone('UTC') : new DateTimeZone($tzid));
+                        $dt->setTimezone(new DateTimeZone(date_default_timezone_get()));
+                        $current['date'] = $dt->format('Y-m-d');
+                        $current['start_time'] = $dt->format('H:i');
+                    } else {
+                        $current['date'] = substr($val, 0, 4) . '-' . substr($val, 4, 2) . '-' . substr($val, 6, 2);
+                        if (strlen($val) >= 13 && $val[8] === 'T') {
+                            $current['start_time'] = substr($val, 9, 2) . ':' . substr($val, 11, 2);
+                        }
+                    }
+                }
+            } elseif ($propUpper === 'DTEND') {
+                $isDateOnly = stripos($propPart, 'VALUE=DATE') !== false;
+                $isUtc = substr($val, -1) === 'Z';
+                $tzid = null;
+                if (preg_match('/TZID=([^;:]+)/i', $propPart, $tzMatch)) {
+                    $tzid = $tzMatch[1];
+                }
+                $val = rtrim($val, 'Z');
+                if ($isDateOnly) {
+                    $endDate = substr($val, 0, 4) . '-' . substr($val, 4, 2) . '-' . substr($val, 6, 2);
+                    $startDate = $current['date'] ?? null;
+                    if ($startDate) {
+                        $inclEnd = (new DateTime($endDate))->modify('-1 day')->format('Y-m-d');
+                        if ($inclEnd > $startDate) {
+                            $current['end_date'] = $inclEnd;
+                        }
+                    }
+                } else {
+                    if ($isUtc || $tzid) {
+                        $dtStr = substr($val, 0, 4) . '-' . substr($val, 4, 2) . '-' . substr($val, 6, 2) . ' ' . substr($val, 9, 2) . ':' . substr($val, 11, 2) . ':' . (strlen($val) >= 15 ? substr($val, 13, 2) : '00');
+                        $dt = new DateTime($dtStr, $isUtc ? new DateTimeZone('UTC') : new DateTimeZone($tzid));
+                        $dt->setTimezone(new DateTimeZone(date_default_timezone_get()));
+                        $current['end_time'] = $dt->format('H:i');
+                        $endDateStr = $dt->format('Y-m-d');
+                    } else {
+                        $endDateStr = substr($val, 0, 4) . '-' . substr($val, 4, 2) . '-' . substr($val, 6, 2);
+                        if (strlen($val) >= 13 && $val[8] === 'T') {
+                            $current['end_time'] = substr($val, 9, 2) . ':' . substr($val, 11, 2);
+                        }
+                    }
+                    $startDate = $current['date'] ?? null;
+                    if ($startDate && $endDateStr !== $startDate) {
+                        $current['end_date'] = $endDateStr;
+                    }
+                }
+            } elseif ($propUpper === 'RRULE') {
+                $rrule = $val;
+                if (stripos($rrule, 'FREQ=DAILY') !== false) $current['recurrence'] = 'daily';
+                elseif (stripos($rrule, 'FREQ=WEEKLY') !== false) $current['recurrence'] = 'weekly';
+                elseif (stripos($rrule, 'FREQ=MONTHLY') !== false) $current['recurrence'] = 'monthly';
+                elseif (stripos($rrule, 'FREQ=YEARLY') !== false) $current['recurrence'] = 'yearly';
+                if (preg_match('/INTERVAL=(\d+)/i', $rrule, $m)) {
+                    $current['recurrence_interval'] = intval($m[1]);
+                }
+                if (preg_match('/BYDAY=([A-Z,]+)/i', $rrule, $m)) {
+                    $current['recurrence_byday'] = strtoupper($m[1]);
+                }
+                if (stripos($rrule, 'UNTIL=') !== false) {
+                    $untilVal = substr($rrule, stripos($rrule, 'UNTIL=') + 6);
+                    $untilVal = rtrim(explode(';', $untilVal)[0], 'Z');
+                    $untilClean = preg_replace('/[^0-9]/', '', substr($untilVal, 0, 8));
+                    if (strlen($untilClean) === 8) {
+                        $current['recurrence_end'] = substr($untilClean, 0, 4) . '-' . substr($untilClean, 4, 2) . '-' . substr($untilClean, 6, 2);
+                    }
+                }
+            } elseif ($propUpper === 'UID') {
+                $current['import_uid'] = $val;
+            }
+        }
+    }
+    return $parsed;
+}
+
+/**
+ * A Google "Secret address in iCal format" carries a bearer key for the whole
+ * calendar in its path. Never put the raw URL anywhere it will be displayed or
+ * copied into an event record — the linked-calendar entry is its only home.
+ */
+function maskCalendarUrl($url) {
+    $masked = preg_replace('#/private-[^/]+/#i', '/private-…/', (string)$url);
+    // The same applies to a bare ?key= or ?token= on any other provider's feed.
+    return preg_replace('/([?&](?:key|token|secret)=)[^&]+/i', '${1}…', $masked);
+}
+
+/** X-WR-CALNAME is the calendar's own name; Google sets it, so it is a better label than a URL. */
+function icsCalendarName($icsData) {
+    $icsData = preg_replace('/\r?\n[ \t]/', '', (string)$icsData);
+    if (!preg_match('/^X-WR-CALNAME(?:;[^:\r\n]*)?:(.*)$/mi', $icsData, $m)) return null;
+    $name = trim(str_replace(['\\,', '\;', '\\n', '\\N'], [',', ';', ' ', ' '], rtrim($m[1], "\r")));
+    return $name === '' ? null : $name;
+}
+
+/** A label for a linked calendar: its own name, else the host it came from. */
+function calendarLabel($icsData, $url) {
+    $name = icsCalendarName($icsData);
+    if ($name !== null) return mb_substr($name, 0, 80);
+    $host = parse_url((string)$url, PHP_URL_HOST);
+    return $host ?: 'Calendar';
+}
+
+/**
+ * The key an event is matched by across a re-sync. Prefer the feed's own UID;
+ * an event without one still has to match itself next time or every refresh
+ * appends a fresh copy of it.
+ */
+function calendarEventKey($event) {
+    if (!empty($event['import_uid'])) return 'uid:' . $event['import_uid'];
+    return 'k:' . ($event['title'] ?? '') . '|' . ($event['date'] ?? '') . '|' . ($event['start_time'] ?? '');
+}
+
+/**
+ * Merge a freshly fetched calendar into the stored events.
+ * Only events carrying this calendar_id are touched: an event the user typed in
+ * by hand, or imported from a file, is never matched, updated or removed.
+ * Returns [$events, ['added' => n, 'updated' => n, 'removed' => n]].
+ */
+function syncCalendarEvents($events, $parsed, $calendarId) {
+    $kept = [];
+    $existing = [];
+    foreach ($events as $evt) {
+        if (($evt['calendar_id'] ?? null) === $calendarId) {
+            $existing[calendarEventKey($evt)] = $evt;
+        } else {
+            $kept[] = $evt;
+        }
+    }
+
+    $added = 0;
+    $updated = 0;
+    $seen = [];
+    $result = [];
+    foreach ($parsed as $evt) {
+        $key = calendarEventKey($evt);
+        if (isset($seen[$key])) continue; // the same feed listing one event twice
+        $seen[$key] = true;
+        $evt['calendar_id'] = $calendarId;
+        if (isset($existing[$key])) {
+            $old = $existing[$key];
+            // Keep what belongs to this planner rather than to the feed: the event's
+            // own id (a recurrence occurrence id is derived from it), when it was
+            // first seen, and whether the user has ticked it off.
+            $evt['id'] = $old['id'];
+            $evt['created_at'] = $old['created_at'] ?? $evt['created_at'];
+            $evt['completed'] = $old['completed'] ?? false;
+            $updated++;
+        } else {
+            $added++;
+        }
+        $result[] = $evt;
+    }
+
+    $removed = 0;
+    foreach ($existing as $key => $old) {
+        if (!isset($seen[$key])) $removed++;
+    }
+
+    return [array_merge($kept, $result), ['added' => $added, 'updated' => $updated, 'removed' => $removed]];
+}
+
+/** Find a linked calendar by id. */
+function findCalendar($calendars, $id) {
+    foreach ($calendars as $cal) {
+        if (($cal['id'] ?? null) === $id) return $cal;
+    }
+    return null;
+}

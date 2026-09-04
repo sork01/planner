@@ -299,6 +299,117 @@ $err = icsContentError('nope', "text/plain\r\nX-Injected: <script>", 'https://ex
 assert_eq(strpos($err, '<script>'), false, 'Content type sanitised before being echoed');
 
 // ============================================================
+echo "\nTest 23: parseIcs reads a minimal calendar\n";
+$ics = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:abc-1\r\nSUMMARY:Standup\r\nDTSTART:20260910T090000\r\nDTEND:20260910T091500\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+$parsed = parseIcs($ics, 'Calendar: Work');
+assert_eq(count($parsed), 1, 'One event parsed');
+assert_eq($parsed[0]['title'], 'Standup', 'Title read');
+assert_eq($parsed[0]['date'], '2026-09-10', 'Date read');
+assert_eq($parsed[0]['start_time'], '09:00', 'Start time read');
+assert_eq($parsed[0]['import_uid'], 'abc-1', 'UID kept for re-sync matching');
+assert_eq($parsed[0]['import_source'], 'Calendar: Work', 'Import source stamped');
+
+// ============================================================
+echo "\nTest 24: maskCalendarUrl hides a Google secret address\n";
+assert_eq(
+    maskCalendarUrl('https://calendar.google.com/calendar/ical/me%40gmail.com/private-9f8e7d6c/basic.ics'),
+    'https://calendar.google.com/calendar/ical/me%40gmail.com/private-…/basic.ics',
+    'The private key is masked'
+);
+assert_eq(
+    maskCalendarUrl('https://calendar.google.com/calendar/ical/x%40group.calendar.google.com/public/basic.ics'),
+    'https://calendar.google.com/calendar/ical/x%40group.calendar.google.com/public/basic.ics',
+    'A public address has nothing to hide and is unchanged'
+);
+assert_eq(
+    maskCalendarUrl('https://example.com/feed.ics?key=s3cret&days=30'),
+    'https://example.com/feed.ics?key=…&days=30',
+    'A token in the query string is masked too'
+);
+
+// ============================================================
+echo "\nTest 25: calendarLabel prefers the calendar's own name\n";
+assert_eq(
+    icsCalendarName("BEGIN:VCALENDAR\r\nX-WR-CALNAME:Work calendar\r\nEND:VCALENDAR"),
+    'Work calendar',
+    'X-WR-CALNAME read'
+);
+assert_eq(
+    icsCalendarName("BEGIN:VCALENDAR\r\nX-WR-CALNAME;VALUE=TEXT:Family\r\nEND:VCALENDAR"),
+    'Family',
+    'X-WR-CALNAME with a parameter read'
+);
+assert_eq(icsCalendarName("BEGIN:VCALENDAR\r\nEND:VCALENDAR"), null, 'Absent name is null');
+assert_eq(
+    calendarLabel("BEGIN:VCALENDAR\r\nEND:VCALENDAR", 'https://calendar.google.com/calendar/ical/x/private-k/basic.ics'),
+    'calendar.google.com',
+    'Falls back to the host, never to the secret URL'
+);
+
+// ============================================================
+echo "\nTest 26: syncCalendarEvents updates in place instead of duplicating\n";
+$feed = [
+    ['title' => 'Standup', 'date' => '2026-09-10', 'import_uid' => 'a', 'id' => 'evt_new1', 'created_at' => 'now'],
+    ['title' => 'Retro', 'date' => '2026-09-11', 'import_uid' => 'b', 'id' => 'evt_new2', 'created_at' => 'now'],
+];
+[$events, $counts] = syncCalendarEvents([], $feed, 'cal_1');
+assert_eq($counts['added'], 2, 'First sync adds both');
+assert_eq($counts['updated'], 0, 'Nothing to update on a first sync');
+assert_eq(count($events), 2, 'Two events stored');
+assert_eq($events[0]['calendar_id'], 'cal_1', 'Events are stamped with the calendar');
+
+// The same feed again must not grow the calendar
+$feed2 = [
+    ['title' => 'Standup', 'date' => '2026-09-10', 'import_uid' => 'a', 'id' => 'evt_other1', 'created_at' => 'later'],
+    ['title' => 'Retro (moved)', 'date' => '2026-09-12', 'import_uid' => 'b', 'id' => 'evt_other2', 'created_at' => 'later'],
+];
+[$events2, $counts2] = syncCalendarEvents($events, $feed2, 'cal_1');
+assert_eq($counts2['added'], 0, 'Re-syncing the same feed adds nothing');
+assert_eq($counts2['updated'], 2, 'Both events updated in place');
+assert_eq(count($events2), 2, 'Still two events, not four');
+assert_eq($events2[0]['id'], $events[0]['id'], 'The stored id survives a re-sync');
+assert_eq($events2[0]['created_at'], 'now', 'created_at is when we first saw it, not when we last synced');
+assert_eq($events2[1]['title'], 'Retro (moved)', 'A changed title is taken from the feed');
+assert_eq($events2[1]['date'], '2026-09-12', 'A moved event moves');
+
+// ============================================================
+echo "\nTest 27: syncCalendarEvents removes what the feed dropped, keeps everything else\n";
+$mine = ['id' => 'evt_mine', 'title' => 'Dentist', 'date' => '2026-09-10'];
+$otherCal = ['id' => 'evt_other', 'title' => 'From another feed', 'date' => '2026-09-10', 'calendar_id' => 'cal_2', 'import_uid' => 'a'];
+$stored = array_merge([$mine, $otherCal], $events);
+[$events3, $counts3] = syncCalendarEvents($stored, [$feed[0]], 'cal_1');
+assert_eq($counts3['removed'], 1, 'The event the feed no longer lists is removed');
+assert_eq($counts3['updated'], 1, 'The surviving event is updated');
+assert_eq(count($events3), 3, 'Own event and the other calendar are untouched');
+$titles = array_map(fn($e) => $e['title'], $events3);
+assert_true(in_array('Dentist', $titles, true), 'A hand-made event is never touched by a sync');
+assert_true(in_array('From another feed', $titles, true), 'Another calendar sharing a UID is not touched');
+
+// ============================================================
+echo "\nTest 28: a ticked-off imported task stays ticked across a re-sync\n";
+$stored = [['id' => 'evt_1', 'title' => 'Standup', 'date' => '2026-09-10', 'import_uid' => 'a', 'calendar_id' => 'cal_1', 'completed' => true]];
+[$events4, ] = syncCalendarEvents($stored, [$feed[0]], 'cal_1');
+assert_eq($events4[0]['completed'], true, 'completed survives a re-sync');
+
+// ============================================================
+echo "\nTest 29: syncCalendarEvents matches an event that has no UID\n";
+// Not every feed writes a UID; without a fallback key each refresh appends a copy
+$noUid = [['title' => 'Yoga', 'date' => '2026-09-15', 'start_time' => '18:00', 'id' => 'evt_x', 'created_at' => 'now']];
+[$e1, ] = syncCalendarEvents([], $noUid, 'cal_1');
+[$e2, $c2] = syncCalendarEvents($e1, $noUid, 'cal_1');
+assert_eq($c2['added'], 0, 'A UID-less event is matched by title, date and time');
+assert_eq(count($e2), 1, 'It is not duplicated');
+// The same feed listing one event twice must not store it twice either
+[$e3, $c3] = syncCalendarEvents([], array_merge($noUid, $noUid), 'cal_1');
+assert_eq(count($e3), 1, 'A feed repeating an event stores it once');
+
+// ============================================================
+echo "\nTest 30: findCalendar\n";
+$cals = [['id' => 'cal_1', 'label' => 'Work'], ['id' => 'cal_2', 'label' => 'Home']];
+assert_eq(findCalendar($cals, 'cal_2')['label'], 'Home', 'Finds by id');
+assert_eq(findCalendar($cals, 'cal_9'), null, 'Missing id is null');
+
+// ============================================================
 $total = $passed + $failed;
 echo "\n" . str_repeat('=', 50) . "\n";
 echo "PlannerFunctions Tests: $passed passed, $failed failed ($total total)\n";

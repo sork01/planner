@@ -183,50 +183,86 @@ echo "\nTest 13: POST still requires CSRF even though GET does not\n";
 $res = post($base . 'api.php', ['action' => 'add', 'event' => ['title' => 'no csrf', 'date' => '2026-01-01', 'type' => 'event']], null);
 assert_eq($res['http_code'], 403, 'POST without CSRF still returns 403');
 
-echo "\nTest 14: import_ics_url blocks localhost (SSRF)\n";
-$res = post($base . 'api.php', ['action' => 'import_ics_url', 'url' => 'http://localhost/'], $csrf2);
+echo "\nTest 14: link_calendar blocks localhost (SSRF)\n";
+$res = post($base . 'api.php', ['action' => 'link_calendar', 'url' => 'http://localhost/'], $csrf2);
 $body = json_decode($res['body'], true);
 assert_eq($body['status'] ?? '', 'error', 'localhost URL should be rejected');
 
-echo "\nTest 15: import_ics_url blocks loopback IP (SSRF)\n";
-$res = post($base . 'api.php', ['action' => 'import_ics_url', 'url' => 'http://127.0.0.1/'], $csrf2);
+echo "\nTest 15: link_calendar blocks loopback IP (SSRF)\n";
+$res = post($base . 'api.php', ['action' => 'link_calendar', 'url' => 'http://127.0.0.1/'], $csrf2);
 $body = json_decode($res['body'], true);
 assert_eq($body['status'] ?? '', 'error', '127.0.0.1 URL should be rejected');
 
-echo "\nTest 16: import_ics_url blocks internal Docker-network hostname (SSRF)\n";
-$res = post($base . 'api.php', ['action' => 'import_ics_url', 'url' => 'http://gotify/'], $csrf2);
+echo "\nTest 16: link_calendar blocks internal Docker-network hostname (SSRF)\n";
+$res = post($base . 'api.php', ['action' => 'link_calendar', 'url' => 'http://gotify/'], $csrf2);
 $body = json_decode($res['body'], true);
 assert_eq($body['status'] ?? '', 'error', 'internal Docker hostname should be rejected');
 
-echo "\nTest 17: import_ics_url imports a public Google Calendar from its embed link\n";
+echo "\nTest 17: link_calendar links a public Google Calendar from its embed link\n";
 // The link Google's UI puts in front of people is the embed page, not the feed;
 // it must be rewritten to the iCal address before fetching. Needs outbound HTTPS.
 $res = post($base . 'api.php', [
-    'action' => 'import_ics_url',
+    'action' => 'link_calendar',
     'url' => 'https://calendar.google.com/calendar/embed?src=en.usa%23holiday%40group.v.calendar.google.com&ctz=Europe%2FBerlin',
-    'import_source' => 'url',
 ], $csrf2);
 $body = json_decode($res['body'], true);
-assert_eq($body['status'] ?? ($body['message'] ?? 'no response'), 'success', 'Google embed link imports (needs outbound HTTPS)');
-assert_true(($body['count'] ?? 0) > 0, 'Imported at least one event from Google');
+assert_eq($body['status'] ?? ($body['message'] ?? 'no response'), 'success', 'Google embed link links (needs outbound HTTPS)');
+assert_true(($body['added'] ?? 0) > 0, 'First link adds events');
+assert_eq($body['updated'] ?? -1, 0, 'Nothing to update on a first link');
+assert_true(!empty($body['new_link']), 'Reported as a new link');
+$calId = $body['calendar']['id'] ?? '';
+$firstCount = $body['added'];
+assert_true($calId !== '', 'A calendar id came back');
+assert_contains($body['calendar']['label'] ?? '', 'Holidays', 'Labelled from the calendar\'s own X-WR-CALNAME');
+assert_eq(isset($body['calendar']['url']), false, 'The raw feed URL is never sent to the client');
 
-echo "\nTest 18: import_ics_url accepts a bare Google Calendar ID\n";
+echo "\nTest 18: refreshing a linked calendar does not duplicate its events\n";
+$res = post($base . 'api.php', ['action' => 'sync_calendar', 'id' => $calId], $csrf2);
+$body = json_decode($res['body'], true);
+assert_eq($body['status'] ?? ($body['message'] ?? 'no response'), 'success', 'Refresh succeeds');
+assert_eq($body['added'] ?? -1, 0, 'A refresh of an unchanged feed adds nothing');
+assert_eq($body['removed'] ?? -1, 0, 'and removes nothing');
+assert_eq($body['updated'] ?? -1, $firstCount, 'every event is matched and updated in place');
+
+echo "\nTest 19: linking the same feed again re-syncs instead of making a second calendar\n";
 $res = post($base . 'api.php', [
-    'action' => 'import_ics_url',
+    'action' => 'link_calendar',
     'url' => 'en.usa#holiday@group.v.calendar.google.com',
-    'import_source' => 'url',
 ], $csrf2);
 $body = json_decode($res['body'], true);
-assert_eq($body['status'] ?? ($body['message'] ?? 'no response'), 'success', 'Bare Calendar ID imports');
+assert_eq($body['status'] ?? '', 'success', 'Bare Calendar ID resolves to the same feed');
+assert_eq($body['calendar']['id'] ?? '', $calId, 'Same calendar id, not a new link');
+assert_true(empty($body['new_link']), 'Reported as a re-sync');
+$res = get($base . 'api.php');
+$body = json_decode($res['body'], true);
+assert_eq(count($body['calendars'] ?? []), 1, 'Still exactly one linked calendar');
+assert_eq(isset($body['calendars'][0]['url']), false, 'GET never exposes the raw feed URL');
+assert_true(!empty($body['calendars'][0]['display_url']), 'A masked URL is exposed instead');
 
-echo "\nTest 19: import_ics_url explains a Google page that is not a feed\n";
-$res = post($base . 'api.php', ['action' => 'import_ics_url', 'url' => 'https://calendar.google.com/calendar/'], $csrf2);
+echo "\nTest 20: unlink_calendar can keep the events it added\n";
+$res = post($base . 'api.php', ['action' => 'unlink_calendar', 'id' => $calId, 'keep_events' => true], $csrf2);
+$body = json_decode($res['body'], true);
+assert_eq($body['status'] ?? '', 'success', 'Unlink succeeds');
+$res = get($base . 'api.php');
+$body = json_decode($res['body'], true);
+assert_eq(count($body['calendars'] ?? []), 0, 'The link is gone');
+assert_true(count($body['events'] ?? []) > 0, 'The events it added are still there');
+$stillLinked = array_filter($body['events'], fn($e) => !empty($e['calendar_id']));
+assert_eq(count($stillLinked), 0, 'and none of them still points at a calendar');
+
+echo "\nTest 21: sync_calendar rejects an unknown calendar id\n";
+$res = post($base . 'api.php', ['action' => 'sync_calendar', 'id' => 'cal_nope'], $csrf2);
+$body = json_decode($res['body'], true);
+assert_eq($body['status'] ?? '', 'error', 'Unknown id is an error');
+
+echo "\nTest 22: link_calendar explains a Google page that is not a feed\n";
+$res = post($base . 'api.php', ['action' => 'link_calendar', 'url' => 'https://calendar.google.com/calendar/'], $csrf2);
 $body = json_decode($res['body'], true);
 assert_eq($body['status'] ?? '', 'error', 'A Google web page is an error');
 assert_contains($body['message'] ?? '', 'Public address in iCal format', 'Error says which link to copy instead');
 
-echo "\nTest 20: import_ics_url rejects something that is not an address at all\n";
-$res = post($base . 'api.php', ['action' => 'import_ics_url', 'url' => 'my work calendar'], $csrf2);
+echo "\nTest 23: link_calendar rejects something that is not an address at all\n";
+$res = post($base . 'api.php', ['action' => 'link_calendar', 'url' => 'my work calendar'], $csrf2);
 $body = json_decode($res['body'], true);
 assert_eq($body['status'] ?? '', 'error', 'Prose is rejected');
 assert_contains($body['message'] ?? '', 'calendar address', 'Rejection names what is expected');

@@ -351,16 +351,23 @@ $displayName = htmlspecialchars($user['display_name']);
 
     <div id="importModal" class="hidden fixed inset-0 bg-black/80 flex items-center justify-center z-50 p-4 modal-backdrop">
         <div class="bg-zinc-900 rounded-3xl w-full max-w-lg p-8 modal-content">
-            <h3 class="text-2xl font-bold mb-6">Import ICS</h3>
+            <h3 class="text-2xl font-bold mb-6">Calendars &amp; Import</h3>
             <div class="space-y-4">
+                <div id="linkedCalendarsSection" class="hidden">
+                    <label class="block text-sm text-zinc-400 mb-2">Linked calendars</label>
+                    <div id="linkedCalendarsList" class="space-y-2"></div>
+                </div>
                 <div>
-                    <label class="block text-sm text-zinc-400 mb-1">Import from URL</label>
+                    <label class="block text-sm text-zinc-400 mb-1">Link a calendar</label>
                     <div class="flex gap-2">
                         <input id="icsUrl" type="text" inputmode="url" autocomplete="off" spellcheck="false" placeholder="Google Calendar link, .ics address or Calendar ID" class="flex-1 bg-zinc-800 border border-zinc-700 rounded-2xl px-4 py-3 focus:outline-none focus:border-violet-500 transition text-sm">
-                        <button onclick="importICSUrl()" class="bg-violet-600 hover:bg-violet-500 px-5 py-3 rounded-2xl text-sm font-medium transition whitespace-nowrap">Fetch</button>
+                        <button onclick="linkCalendar()" class="bg-violet-600 hover:bg-violet-500 px-5 py-3 rounded-2xl text-sm font-medium transition whitespace-nowrap">Link</button>
                     </div>
                     <p class="mt-2 text-xs text-zinc-500 leading-relaxed">
-                        For a Google Calendar: Settings &rarr; pick the calendar &rarr; <span class="text-zinc-400">Integrate calendar</span> &rarr; copy the <span class="text-zinc-400">Public address in iCal format</span>. A <span class="text-zinc-400">calendar.google.com/calendar/embed?src=&hellip;</span> link or a bare Calendar ID works too. The calendar has to be public.
+                        A linked calendar stays linked: press Refresh and its events update in place instead of being added a second time.
+                    </p>
+                    <p class="mt-2 text-xs text-zinc-500 leading-relaxed">
+                        In Google Calendar go to Settings &rarr; pick the calendar &rarr; <span class="text-zinc-400">Integrate calendar</span>. For your own private calendar copy the <span class="text-zinc-400">Secret address in iCal format</span> &mdash; that works without making the calendar public, so keep the link to yourself. For a calendar you have already made public, the <span class="text-zinc-400">Public address</span>, an <span class="text-zinc-400">embed?src=&hellip;</span> link or a bare Calendar ID all work.
                     </p>
                 </div>
                 <div class="flex items-center gap-4 text-zinc-600">
@@ -369,7 +376,7 @@ $displayName = htmlspecialchars($user['display_name']);
                     <div class="flex-1 h-px bg-zinc-800"></div>
                 </div>
                 <div>
-                    <label class="block text-sm text-zinc-400 mb-1">Paste ICS content</label>
+                    <label class="block text-sm text-zinc-400 mb-1">Paste ICS content <span class="text-zinc-600">(one-off, not linked)</span></label>
                     <textarea id="icsContent" rows="6" class="w-full bg-zinc-800 border border-zinc-700 rounded-2xl px-4 py-3 focus:outline-none focus:border-violet-500 transition resize-none text-sm font-mono"></textarea>
                 </div>
                 <div>
@@ -452,6 +459,11 @@ $displayName = htmlspecialchars($user['display_name']);
         window.isDemo = false;
         <?php endif; ?>
     </script>
-    <script src="js/app.js"></script>
+    <?php // index.php is dynamic and always fresh; js/app.js is a static file with no
+          // cache headers, so a browser will happily pair NEW html with an OLD script.
+          // Every markup change that calls a newly added function then fails silently
+          // (an inline onclick throws a ReferenceError and the button just does nothing).
+          // Versioning by mtime makes that pairing impossible. ?>
+    <script src="js/app.js?v=<?= filemtime(__DIR__ . '/js/app.js') ?>"></script>
 </body>
 </html>

@@ -43,6 +43,102 @@ function saveData($file, $data) {
     return true;
 }
 
+/**
+ * Resolve, validate and fetch a calendar feed. Returns
+ * ['ok' => true, 'url' => <the URL actually fetched>, 'body' => <ICS text>] or
+ * ['ok' => false, 'message' => <what to tell the user>].
+ * Every caller that reaches the network goes through this, so the SSRF rules and
+ * the "what came back was not a calendar" messages cannot diverge between the
+ * first link and every later re-sync.
+ */
+function fetchCalendarFeed($rawUrl) {
+    $fail = fn($msg) => ['ok' => false, 'message' => $msg];
+
+    // Accept every form Google Calendar offers (page link, cid link, bare
+    // Calendar ID, webcal) and turn it into the iCal feed before validating.
+    $url = normalizeCalendarUrl($rawUrl);
+    if ($url === null || !filter_var($url, FILTER_VALIDATE_URL)) {
+        return $fail('That does not look like a calendar address. Paste a link ending in .ics, or a Google Calendar ID.');
+    }
+    $allowed = false;
+    foreach (['http://', 'https://'] as $prefix) {
+        if (stripos($url, $prefix) === 0) { $allowed = true; break; }
+    }
+    if (!$allowed) {
+        return $fail('Only http/https/webcal URLs are allowed');
+    }
+
+    // SSRF mitigation: resolve the hostname, reject anything resolving to a
+    // private/internal/reserved address (blocks probing the Docker network),
+    // then pin curl to that exact IP via CURLOPT_RESOLVE (blocks DNS rebinding).
+    // Redirects are not followed, since a redirect target would otherwise
+    // bypass the IP check entirely. See dybtracker2/public/proxy.php for the
+    // reference implementation of this pattern.
+    $scheme = parse_url($url, PHP_URL_SCHEME);
+    $host = parse_url($url, PHP_URL_HOST);
+    $port = parse_url($url, PHP_URL_PORT) ?: ($scheme === 'https' ? 443 : 80);
+    if (!$host || strtolower($host) === 'localhost') {
+        return $fail('Invalid URL');
+    }
+    $ips = filter_var($host, FILTER_VALIDATE_IP) ? [$host] : (gethostbynamel($host) ?: []);
+    if (empty($ips)) {
+        return $fail('Could not resolve host');
+    }
+    foreach ($ips as $ip) {
+        if (!filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE)) {
+            return $fail('Host resolves to a disallowed address');
+        }
+    }
+
+    $ch = curl_init($url);
+    curl_setopt_array($ch, [
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_FOLLOWLOCATION => false,
+        CURLOPT_TIMEOUT => 15,
+        CURLOPT_USERAGENT => 'Planner/1.0',
+        CURLOPT_RESOLVE => ["{$host}:{$port}:{$ips[0]}"],
+        CURLOPT_SSL_VERIFYPEER => true,
+        CURLOPT_HTTPHEADER => ['Accept: text/calendar, text/plain;q=0.5'],
+        // A feed is not a download; cap it rather than reading it all into memory.
+        CURLOPT_MAXFILESIZE => ICS_MAX_BYTES,
+        CURLOPT_NOPROGRESS => false,
+        CURLOPT_PROGRESSFUNCTION => function ($ch, $dlTotal, $dlNow) {
+            return $dlNow > ICS_MAX_BYTES ? 1 : 0;
+        },
+    ]);
+    $icsData = curl_exec($ch);
+    $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+    $contentType = (string)curl_getinfo($ch, CURLINFO_CONTENT_TYPE);
+    curl_close($ch);
+
+    if ($icsData !== false && strlen($icsData) > ICS_MAX_BYTES) {
+        return $fail('That calendar is too large to import (over ' . (int)(ICS_MAX_BYTES / 1048576) . ' MB).');
+    }
+    $isGoogle = stripos($url, 'google.com') !== false;
+    if ($icsData === false || $httpCode >= 400) {
+        if ($isGoogle && ($httpCode === 404 || $httpCode === 403)) {
+            // Two different things produce this, and they have different fixes:
+            // a public calendar that was never shared, and a private one reached
+            // by its public address instead of its secret one.
+            return $fail('Google returned "not found" for that calendar. Either set it to "Make available to public" under Access permissions, or use its "Secret address in iCal format" from Settings, Integrate calendar — that one works without making the calendar public.');
+        }
+        return $fail('Could not fetch the URL. Check that it\'s accessible.');
+    }
+    if ($httpCode >= 300 && $httpCode < 400) {
+        // Redirects are deliberately not followed — the target would bypass the IP
+        // check above. A Google page link redirects to a sign-in; say so, because
+        // the body of such a response is empty and explains nothing on its own.
+        return $fail($isGoogle
+            ? 'That link sends a browser somewhere else to sign in, so it is not a calendar feed. ' . googleFeedHint()
+            : 'That URL redirects elsewhere, and redirects are not followed. Use the address it points at directly.');
+    }
+    $contentError = icsContentError($icsData, $contentType, $url);
+    if ($contentError !== null) {
+        return $fail($contentError);
+    }
+    return ['ok' => true, 'url' => $url, 'body' => $icsData];
+}
+
 $method = $_SERVER['REQUEST_METHOD'];
 $input = json_decode(file_get_contents('php://input'), true);
 
@@ -63,6 +159,12 @@ if ($method === 'GET') {
     }
     $data = loadData($dataFile);
     $data['events'] = expandRecurrence($data['events']);
+    // The client never needs a linked calendar's raw URL — it syncs by id — and a
+    // secret address in the page is one screenshot away from being shared.
+    $data['calendars'] = array_map(function ($c) {
+        unset($c['url']);
+        return $c;
+    }, $data['calendars'] ?? []);
     echo json_encode($data);
     exit;
 }
@@ -220,110 +322,150 @@ if ($method === 'POST') {
         exit;
     }
 
-    if ($action === 'import_ics_url') {
-        // Accept every form Google Calendar offers (page link, cid link, bare
-        // Calendar ID, webcal) and turn it into the iCal feed before validating.
-        $url = normalizeCalendarUrl($input['url'] ?? '');
-        if ($url === null || !filter_var($url, FILTER_VALIDATE_URL)) {
-            echo json_encode(['status' => 'error', 'message' => 'That does not look like a calendar address. Paste a link ending in .ics, or a Google Calendar ID.']);
-            exit;
-        }
-        $allowed = false;
-        foreach (['http://', 'https://'] as $prefix) {
-            if (stripos($url, $prefix) === 0) { $allowed = true; break; }
-        }
-        if (!$allowed) {
-            echo json_encode(['status' => 'error', 'message' => 'Only http/https/webcal URLs are allowed']);
-            exit;
-        }
-        // Report the URL that was actually fetched, not the one that was pasted.
-        $input['url'] = $url;
+    if ($action === 'link_calendar' || $action === 'sync_calendar') {
+        $data = loadData($dataFile);
+        $calendars = $data['calendars'] ?? [];
 
-        // SSRF mitigation: resolve the hostname, reject anything resolving to a
-        // private/internal/reserved address (blocks probing the Docker network),
-        // then pin curl to that exact IP via CURLOPT_RESOLVE (blocks DNS rebinding).
-        // Redirects are not followed, since a redirect target would otherwise
-        // bypass the IP check entirely. See dybtracker2/public/proxy.php for the
-        // reference implementation of this pattern.
-        $scheme = parse_url($url, PHP_URL_SCHEME);
-        $host = parse_url($url, PHP_URL_HOST);
-        $port = parse_url($url, PHP_URL_PORT) ?: ($scheme === 'https' ? 443 : 80);
-        if (!$host || strtolower($host) === 'localhost') {
-            echo json_encode(['status' => 'error', 'message' => 'Invalid URL']);
-            exit;
-        }
-        $ips = filter_var($host, FILTER_VALIDATE_IP) ? [$host] : (gethostbynamel($host) ?: []);
-        if (empty($ips)) {
-            echo json_encode(['status' => 'error', 'message' => 'Could not resolve host']);
-            exit;
-        }
-        foreach ($ips as $ip) {
-            if (!filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE)) {
-                echo json_encode(['status' => 'error', 'message' => 'Host resolves to a disallowed address']);
+        if ($action === 'sync_calendar') {
+            $calId = $input['id'] ?? '';
+            $cal = findCalendar($calendars, $calId);
+            if (!$cal) {
+                echo json_encode(['status' => 'error', 'message' => 'No such linked calendar']);
                 exit;
             }
+            $sourceUrl = $cal['url'];
+        } else {
+            $sourceUrl = $input['url'] ?? '';
+            $calId = null;
         }
-        $resolveIp = $ips[0];
 
-        $ch = curl_init($url);
-        curl_setopt_array($ch, [
-            CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_FOLLOWLOCATION => false,
-            CURLOPT_TIMEOUT => 15,
-            CURLOPT_USERAGENT => 'Planner/1.0',
-            CURLOPT_RESOLVE => ["{$host}:{$port}:{$resolveIp}"],
-            CURLOPT_SSL_VERIFYPEER => true,
-            CURLOPT_HTTPHEADER => ['Accept: text/calendar, text/plain;q=0.5'],
-            // A feed is not a download; cap it rather than reading it all into memory.
-            CURLOPT_MAXFILESIZE => ICS_MAX_BYTES,
-            CURLOPT_NOPROGRESS => false,
-            CURLOPT_PROGRESSFUNCTION => function ($ch, $dlTotal, $dlNow) {
-                return $dlNow > ICS_MAX_BYTES ? 1 : 0;
-            },
-        ]);
-        $icsData = curl_exec($ch);
-        $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-        $contentType = (string)curl_getinfo($ch, CURLINFO_CONTENT_TYPE);
-        curl_close($ch);
-        if ($icsData !== false && strlen($icsData) > ICS_MAX_BYTES) {
-            echo json_encode(['status' => 'error', 'message' => 'That calendar is too large to import (over ' . (int)(ICS_MAX_BYTES / 1048576) . ' MB).']);
-            exit;
-        }
-        $isGoogle = stripos($url, 'google.com') !== false;
-        if ($icsData === false || $httpCode >= 400) {
-            // Google answers 404 for a calendar that exists but is not shared publicly,
-            // which is the single most likely reason an otherwise correct link fails.
-            if ($isGoogle && ($httpCode === 404 || $httpCode === 403)) {
-                $msg = 'Google returned "not found" for that calendar. It has to be set to "Make available to public" under the calendar\'s Access permissions before its iCal address works.';
-            } else {
-                $msg = 'Could not fetch the URL. Check that it\'s accessible.';
+        $fetched = fetchCalendarFeed($sourceUrl);
+        if (!$fetched['ok']) {
+            // Record why, so a calendar that has stopped working says so in the list
+            // instead of merely looking as though it has not been refreshed lately.
+            if ($calId !== null) {
+                foreach ($calendars as &$c) {
+                    if ($c['id'] === $calId) {
+                        $c['last_sync'] = date('Y-m-d H:i:s');
+                        $c['last_error'] = $fetched['message'];
+                    }
+                }
+                unset($c);
+                $data['calendars'] = $calendars;
+                saveData($dataFile, $data);
             }
-            echo json_encode(['status' => 'error', 'message' => $msg]);
+            echo json_encode(['status' => 'error', 'message' => $fetched['message']]);
             exit;
         }
-        if ($httpCode >= 300 && $httpCode < 400) {
-            // Redirects are deliberately not followed — the target would bypass the IP
-            // check above. A Google page link redirects to a sign-in; say so, because
-            // the body of such a response is empty and explains nothing on its own.
-            echo json_encode(['status' => 'error', 'message' => $isGoogle
-                ? 'That link sends a browser somewhere else to sign in, so it is not a calendar feed. ' . googleFeedHint()
-                : 'That URL redirects elsewhere, and redirects are not followed. Use the address it points at directly.']);
+
+        $url = $fetched['url'];
+        if ($calId === null) {
+            // Linking the same feed twice re-syncs it rather than making a second copy.
+            foreach ($calendars as $c) {
+                if (($c['url'] ?? '') === $url) { $calId = $c['id']; break; }
+            }
+        }
+        $isNew = $calId === null;
+        if ($isNew) $calId = uniqid('cal_', true);
+
+        $label = trim((string)($input['label'] ?? ''));
+        if ($label === '') $label = calendarLabel($fetched['body'], $url);
+
+        $parsed = parseIcs($fetched['body'], 'Calendar: ' . $label);
+        if (empty($parsed)) {
+            echo json_encode(['status' => 'error', 'message' => 'That calendar loaded, but it contains no events.']);
             exit;
         }
-        $contentError = icsContentError($icsData, $contentType, $url);
-        if ($contentError !== null) {
-            echo json_encode(['status' => 'error', 'message' => $contentError]);
+
+        [$events, $counts] = syncCalendarEvents($data['events'], $parsed, $calId);
+        $data['events'] = $events;
+
+        $entry = [
+            'id' => $calId,
+            // The raw URL lives here and nowhere else — a secret address is a
+            // bearer credential for the whole calendar.
+            'url' => $url,
+            'display_url' => maskCalendarUrl($url),
+            'label' => mb_substr($label, 0, 80),
+            'last_sync' => date('Y-m-d H:i:s'),
+            'last_error' => null,
+            'event_count' => count($parsed),
+        ];
+        $found = false;
+        foreach ($calendars as &$c) {
+            if ($c['id'] === $calId) {
+                $entry['added_at'] = $c['added_at'] ?? date('Y-m-d H:i:s');
+                // A label the user set by hand survives a re-sync.
+                if (!empty($c['label_custom'])) {
+                    $entry['label'] = $c['label'];
+                    $entry['label_custom'] = true;
+                }
+                $c = $entry;
+                $found = true;
+            }
+        }
+        unset($c);
+        if (!$found) {
+            $entry['added_at'] = date('Y-m-d H:i:s');
+            $calendars[] = $entry;
+        }
+        $data['calendars'] = array_values($calendars);
+
+        if (!saveData($dataFile, $data)) {
+            echo json_encode(['status' => 'error', 'message' => 'Failed to save']);
             exit;
         }
-        $input['ics_content'] = $icsData;
+        $publicEntry = $entry;
+        unset($publicEntry['url']);
+        echo json_encode([
+            'status' => 'success',
+            'calendar' => $publicEntry,
+            'added' => $counts['added'],
+            'updated' => $counts['updated'],
+            'removed' => $counts['removed'],
+            'new_link' => $isNew,
+        ]);
+        exit;
     }
 
-    if ($action === 'import_ics' || $action === 'import_ics_url') {
+    if ($action === 'unlink_calendar') {
+        $calId = $input['id'] ?? '';
+        $data = loadData($dataFile);
+        $calendars = $data['calendars'] ?? [];
+        if (!findCalendar($calendars, $calId)) {
+            echo json_encode(['status' => 'error', 'message' => 'No such linked calendar']);
+            exit;
+        }
+        $keepEvents = !empty($input['keep_events']);
+        $removed = 0;
+        $events = [];
+        foreach ($data['events'] as $evt) {
+            if (($evt['calendar_id'] ?? null) !== $calId) { $events[] = $evt; continue; }
+            if ($keepEvents) {
+                // Cut the link but leave the events behind as ordinary ones, or a
+                // later re-link would treat them as strangers and duplicate them.
+                unset($evt['calendar_id']);
+                $events[] = $evt;
+            } else {
+                $removed++;
+            }
+        }
+        $data['events'] = $events;
+        $data['calendars'] = array_values(array_filter($calendars, fn($c) => ($c['id'] ?? null) !== $calId));
+        if (!saveData($dataFile, $data)) {
+            echo json_encode(['status' => 'error', 'message' => 'Failed to save']);
+            exit;
+        }
+        echo json_encode(['status' => 'success', 'removed' => $removed]);
+        exit;
+    }
+
+    if ($action === 'import_ics') {
         $icsData = $input['ics_content'] ?? '';
         $importSource = $input['import_source'] ?? null;
-        if ($importSource === 'url' && !empty($input['url'])) {
-            $importSource = 'URL: ' . $input['url'];
-        } elseif ($importSource === 'file' && !empty($input['import_filename'])) {
+        // A URL is not imported here any more — it is linked, so that a refresh can
+        // update its events instead of appending a second copy of all of them.
+        if ($importSource === 'file' && !empty($input['import_filename'])) {
             $importSource = 'File: ' . $input['import_filename'];
         } elseif ($importSource === 'paste') {
             $importSource = 'Pasted ICS ' . date('Y-m-d H:i:s');
@@ -332,121 +474,7 @@ if ($method === 'POST') {
             echo json_encode(['status' => 'error', 'message' => 'No ICS data provided']);
             exit;
         }
-        $icsData = preg_replace('/\r?\n[ \t]/', '', $icsData);
-        $parsed = [];
-        $lines = preg_split('/\r?\n/', $icsData);
-        $inEvent = false;
-        $current = [];
-        foreach ($lines as $line) {
-            $line = rtrim($line);
-            if ($line === '') continue;
-            if ($line === 'BEGIN:VEVENT') {
-                $inEvent = true;
-                $current = ['type' => 'task', 'color' => 'violet', 'all_day' => false, 'completed' => false, 'recurrence' => 'none', 'end_date' => null, 'recurrence_interval' => 1, 'recurrence_byday' => null];
-                if ($importSource) $current['import_source'] = $importSource;
-            } elseif ($line === 'END:VEVENT') {
-                $inEvent = false;
-                if (!empty($current['title']) && !empty($current['date'])) {
-                    $current['id'] = uniqid('evt_', true);
-                    $current['created_at'] = date('Y-m-d H:i:s');
-                    $parsed[] = $current;
-                }
-                $current = [];
-            } elseif ($inEvent) {
-                $colonPos = strpos($line, ':');
-                if ($colonPos === false) continue;
-                $propPart = substr($line, 0, $colonPos);
-                $val = substr($line, $colonPos + 1);
-                $propUpper = strtoupper(strtok($propPart, ';'));
-                if ($propUpper === 'SUMMARY') {
-                    $current['title'] = rtrim(str_replace(['\\n', '\\N', "\r\n", "\n", "\r"], ' ', $val));
-                } elseif ($propUpper === 'DESCRIPTION') {
-                    $current['description'] = rtrim(str_replace(['\\n', '\\N', "\r\n", "\n", "\r"], ' ', $val));
-                } elseif ($propUpper === 'DTSTART') {
-                    $isDateOnly = stripos($propPart, 'VALUE=DATE') !== false;
-                    $isUtc = substr($val, -1) === 'Z';
-                    $tzid = null;
-                    if (preg_match('/TZID=([^;:]+)/i', $propPart, $tzMatch)) {
-                        $tzid = $tzMatch[1];
-                    }
-                    $val = rtrim($val, 'Z');
-                    if ($isDateOnly) {
-                        $current['date'] = substr($val, 0, 4) . '-' . substr($val, 4, 2) . '-' . substr($val, 6, 2);
-                        $current['all_day'] = true;
-                    } else {
-                        if ($isUtc || $tzid) {
-                            $dtStr = substr($val, 0, 4) . '-' . substr($val, 4, 2) . '-' . substr($val, 6, 2) . ' ' . substr($val, 9, 2) . ':' . substr($val, 11, 2) . ':' . substr($val, 13, 2);
-                            $dt = new DateTime($dtStr, $isUtc ? new DateTimeZone('UTC') : new DateTimeZone($tzid));
-                            $dt->setTimezone(new DateTimeZone(date_default_timezone_get()));
-                            $current['date'] = $dt->format('Y-m-d');
-                            $current['start_time'] = $dt->format('H:i');
-                        } else {
-                            $current['date'] = substr($val, 0, 4) . '-' . substr($val, 4, 2) . '-' . substr($val, 6, 2);
-                            if (strlen($val) >= 13 && $val[8] === 'T') {
-                                $current['start_time'] = substr($val, 9, 2) . ':' . substr($val, 11, 2);
-                            }
-                        }
-                    }
-                } elseif ($propUpper === 'DTEND') {
-                    $isDateOnly = stripos($propPart, 'VALUE=DATE') !== false;
-                    $isUtc = substr($val, -1) === 'Z';
-                    $tzid = null;
-                    if (preg_match('/TZID=([^;:]+)/i', $propPart, $tzMatch)) {
-                        $tzid = $tzMatch[1];
-                    }
-                    $val = rtrim($val, 'Z');
-                    if ($isDateOnly) {
-                        $endDate = substr($val, 0, 4) . '-' . substr($val, 4, 2) . '-' . substr($val, 6, 2);
-                        $startDate = $current['date'] ?? null;
-                        if ($startDate) {
-                            $inclEnd = (new DateTime($endDate))->modify('-1 day')->format('Y-m-d');
-                            if ($inclEnd > $startDate) {
-                                $current['end_date'] = $inclEnd;
-                            }
-                        }
-                    } else {
-                        if ($isUtc || $tzid) {
-                            $dtStr = substr($val, 0, 4) . '-' . substr($val, 4, 2) . '-' . substr($val, 6, 2) . ' ' . substr($val, 9, 2) . ':' . substr($val, 11, 2) . ':' . (strlen($val) >= 15 ? substr($val, 13, 2) : '00');
-                            $dt = new DateTime($dtStr, $isUtc ? new DateTimeZone('UTC') : new DateTimeZone($tzid));
-                            $dt->setTimezone(new DateTimeZone(date_default_timezone_get()));
-                            $current['end_time'] = $dt->format('H:i');
-                            $endDateStr = $dt->format('Y-m-d');
-                        } else {
-                            $endDateStr = substr($val, 0, 4) . '-' . substr($val, 4, 2) . '-' . substr($val, 6, 2);
-                            if (strlen($val) >= 13 && $val[8] === 'T') {
-                                $current['end_time'] = substr($val, 9, 2) . ':' . substr($val, 11, 2);
-                            }
-                        }
-                        $startDate = $current['date'] ?? null;
-                        if ($startDate && $endDateStr !== $startDate) {
-                            $current['end_date'] = $endDateStr;
-                        }
-                    }
-                } elseif ($propUpper === 'RRULE') {
-                    $rrule = $val;
-                    if (stripos($rrule, 'FREQ=DAILY') !== false) $current['recurrence'] = 'daily';
-                    elseif (stripos($rrule, 'FREQ=WEEKLY') !== false) $current['recurrence'] = 'weekly';
-                    elseif (stripos($rrule, 'FREQ=MONTHLY') !== false) $current['recurrence'] = 'monthly';
-                    elseif (stripos($rrule, 'FREQ=YEARLY') !== false) $current['recurrence'] = 'yearly';
-                    if (preg_match('/INTERVAL=(\d+)/i', $rrule, $m)) {
-                        $current['recurrence_interval'] = intval($m[1]);
-                    }
-                    if (preg_match('/BYDAY=([A-Z,]+)/i', $rrule, $m)) {
-                        $current['recurrence_byday'] = strtoupper($m[1]);
-                    }
-                    if (stripos($rrule, 'UNTIL=') !== false) {
-                        $untilVal = substr($rrule, stripos($rrule, 'UNTIL=') + 6);
-                        $untilVal = rtrim(explode(';', $untilVal)[0], 'Z');
-                        $untilClean = preg_replace('/[^0-9]/', '', substr($untilVal, 0, 8));
-                        if (strlen($untilClean) === 8) {
-                            $current['recurrence_end'] = substr($untilClean, 0, 4) . '-' . substr($untilClean, 4, 2) . '-' . substr($untilClean, 6, 2);
-                        }
-                    }
-                } elseif ($propUpper === 'UID') {
-                    $current['import_uid'] = $val;
-                }
-            }
-        }
+        $parsed = parseIcs($icsData, $importSource);
         if (empty($parsed)) {
             echo json_encode(['status' => 'error', 'message' => 'No valid events found in ICS file']);
             exit;

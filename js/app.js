@@ -38,6 +38,7 @@
     }
 
     let events = [];
+    let linkedCalendars = [];
     let currentView = 'week';
     let currentDate = new Date();
     let selectedColor = 'violet';
@@ -353,6 +354,7 @@ function initTimeSelects() {
         var resp = await fetch('api.php', { headers: { 'X-CSRF-Token': window.csrfToken } });
         var data = await resp.json();
         events = data.events || [];
+        linkedCalendars = data.calendars || [];
     }
 
     function getFilteredEvents() {
@@ -1220,9 +1222,8 @@ function renderSidebarEvent(evt, isPast) {
         document.getElementById('icsFile').value = '';
         var urlInput = document.getElementById('icsUrl');
         if (urlInput) urlInput.value = '';
-        var status = document.getElementById('importStatus');
-        status.className = 'text-sm text-zinc-400';
-        status.textContent = '';
+        setImportStatus('', false);
+        renderLinkedCalendars();
     }
 
     function closeImportModal() {
@@ -1251,32 +1252,141 @@ function renderSidebarEvent(evt, isPast) {
         await doImport(content, 'paste', '');
     }
 
-    async function importICSUrl() {
+    function relativeTime(stamp) {
+        if (!stamp) return 'never';
+        var then = new Date(stamp.replace(' ', 'T'));
+        if (isNaN(then)) return stamp;
+        var mins = Math.round((Date.now() - then.getTime()) / 60000);
+        if (mins < 1) return 'just now';
+        if (mins < 60) return mins + ' min ago';
+        var hours = Math.round(mins / 60);
+        if (hours < 24) return hours + (hours === 1 ? ' hour ago' : ' hours ago');
+        var days = Math.round(hours / 24);
+        return days + (days === 1 ? ' day ago' : ' days ago');
+    }
+
+    function renderLinkedCalendars() {
+        var section = document.getElementById('linkedCalendarsSection');
+        var list = document.getElementById('linkedCalendarsList');
+        if (!section || !list) return;
+        if (!linkedCalendars.length) {
+            section.classList.add('hidden');
+            list.innerHTML = '';
+            return;
+        }
+        section.classList.remove('hidden');
+        list.innerHTML = '';
+        linkedCalendars.forEach(function(cal) {
+            var row = document.createElement('div');
+            row.className = 'bg-zinc-800 rounded-2xl px-4 py-3 flex items-center gap-3';
+
+            var text = document.createElement('div');
+            text.className = 'min-w-0 flex-1';
+            var name = document.createElement('div');
+            name.className = 'text-sm truncate';
+            name.textContent = cal.label || 'Calendar';
+            var meta = document.createElement('div');
+            meta.className = 'text-xs truncate ' + (cal.last_error ? 'text-red-400' : 'text-zinc-500');
+            // last_error is a server-authored sentence; display_url has had any
+            // secret key stripped out of it before it ever left the server.
+            meta.textContent = cal.last_error
+                ? cal.last_error
+                : (cal.event_count || 0) + ' events · refreshed ' + relativeTime(cal.last_sync);
+            meta.title = cal.display_url || '';
+            text.appendChild(name);
+            text.appendChild(meta);
+
+            var refresh = document.createElement('button');
+            refresh.className = 'text-xs bg-zinc-700 hover:bg-zinc-600 px-3 py-2 rounded-full transition shrink-0';
+            refresh.textContent = 'Refresh';
+            refresh.onclick = function() { syncCalendar(cal.id, refresh); };
+
+            var unlink = document.createElement('button');
+            unlink.className = 'text-xs text-zinc-400 hover:text-red-400 px-2 py-2 transition shrink-0';
+            unlink.textContent = 'Unlink';
+            unlink.onclick = function() { unlinkCalendar(cal.id, cal.label); };
+
+            row.appendChild(text);
+            row.appendChild(refresh);
+            row.appendChild(unlink);
+            list.appendChild(row);
+        });
+    }
+
+    function setImportStatus(message, isError) {
+        var status = document.getElementById('importStatus');
+        // URL errors carry instructions (which Google link to copy, that a private
+        // calendar needs its secret address) and are too long for a 5-second toast.
+        status.className = isError ? 'text-sm text-red-400 leading-relaxed' : 'text-sm text-zinc-400';
+        status.textContent = message;
+    }
+
+    function syncSummary(result) {
+        var bits = [];
+        if (result.added) bits.push(result.added + ' new');
+        if (result.updated) bits.push(result.updated + ' updated');
+        if (result.removed) bits.push(result.removed + ' removed');
+        return bits.length ? bits.join(', ') : 'no changes';
+    }
+
+    async function linkCalendar() {
         var url = document.getElementById('icsUrl').value.trim();
         if (!url) {
-            showToast('Please enter a URL');
+            showToast('Please enter a calendar address');
             return;
         }
         if (window.isDemo) {
-            showToast('Import not available in demo mode');
+            showToast('Linking a calendar is not available in demo mode');
             return;
         }
-        var status = document.getElementById('importStatus');
-        status.className = 'text-sm text-zinc-400';
-        status.textContent = 'Fetching from URL...';
-        var result = await makeApiCall('import_ics_url', { url: url, import_source: 'url', import_filename: url });
+        setImportStatus('Fetching calendar...', false);
+        var result = await makeApiCall('link_calendar', { url: url });
         if (result.status === 'success') {
-            var count = result.count || 0;
-            status.textContent = '';
-            showToast('Imported ' + count + ' events from URL');
-            closeImportModal();
+            document.getElementById('icsUrl').value = '';
+            setImportStatus('', false);
+            showToast((result.new_link ? 'Linked ' : 'Refreshed ') + (result.calendar.label || 'calendar') + ' — ' + syncSummary(result));
             await loadEvents();
+            renderLinkedCalendars();
             renderAll();
         } else {
-            // The URL errors carry instructions (which Google link to copy, that the
-            // calendar must be public) and are too long for a five-second toast.
-            status.className = 'text-sm text-red-400 leading-relaxed';
-            status.textContent = result.message || 'Failed to import from URL';
+            setImportStatus(result.message || 'Failed to link that calendar', true);
+        }
+    }
+
+    async function syncCalendar(id, btn) {
+        if (btn) { btn.disabled = true; btn.textContent = '...'; }
+        setImportStatus('Refreshing...', false);
+        var result = await makeApiCall('sync_calendar', { id: id });
+        if (btn) { btn.disabled = false; btn.textContent = 'Refresh'; }
+        await loadEvents();
+        renderLinkedCalendars();
+        renderAll();
+        if (result.status === 'success') {
+            setImportStatus('', false);
+            showToast('Refreshed ' + (result.calendar.label || 'calendar') + ' — ' + syncSummary(result));
+        } else {
+            setImportStatus(result.message || 'Refresh failed', true);
+        }
+    }
+
+    async function unlinkCalendar(id, label) {
+        // A bulk destructive action with no undo path: the events are a cache of a
+        // remote calendar and re-linking would re-fetch them, but nothing here can
+        // put them back the way the single-event delete toast does. So it asks, and
+        // a cancel aborts completely rather than falling through to a second option.
+        var cal = linkedCalendars.filter(function(c) { return c.id === id; })[0] || {};
+        var count = cal.event_count || 0;
+        if (!confirm('Unlink "' + (label || 'this calendar') + '"?\n\nIts ' + count + ' events will be removed from your planner. Linking it again brings them back.')) {
+            return;
+        }
+        var result = await makeApiCall('unlink_calendar', { id: id });
+        if (result.status === 'success') {
+            await loadEvents();
+            renderLinkedCalendars();
+            renderAll();
+            showToast('Unlinked — ' + result.removed + ' events removed');
+        } else {
+            setImportStatus(result.message || 'Could not unlink', true);
         }
     }
 
@@ -1452,7 +1562,7 @@ function renderSidebarEvent(evt, isPast) {
     window.openImportModal = openImportModal;
     window.closeImportModal = closeImportModal;
     window.importICS = importICS;
-    window.importICSUrl = importICSUrl;
+    window.linkCalendar = linkCalendar;
     window.openKeyboardHelp = openKeyboardHelp;
     window.closeKeyboardHelp = closeKeyboardHelp;
     window.toggleMobileSidebar = toggleMobileSidebar;
