@@ -174,6 +174,131 @@ $ics = generateICS($events);
 assert_contains($ics, 'Lunch\; Meeting\, Special\: Characters', 'Special chars escaped');
 
 // ============================================================
+echo "\nTest 16: normalizeCalendarUrl passes a real Google iCal feed through\n";
+$feed = 'https://calendar.google.com/calendar/ical/en.usa%23holiday%40group.v.calendar.google.com/public/basic.ics';
+assert_eq(normalizeCalendarUrl($feed), $feed, 'Already-correct feed URL unchanged');
+assert_eq(
+    normalizeCalendarUrl('  ' . $feed . '  '),
+    $feed,
+    'Surrounding whitespace trimmed'
+);
+assert_eq(
+    normalizeCalendarUrl('<' . $feed . '>'),
+    $feed,
+    'Angle brackets from a pasted mail link trimmed'
+);
+
+// ============================================================
+echo "\nTest 17: normalizeCalendarUrl percent-encodes an unencoded calendar ID\n";
+// An unencoded '#' would be dropped as a URL fragment and Google would 404 a public calendar
+assert_eq(
+    normalizeCalendarUrl('https://calendar.google.com/calendar/ical/en.usa#holiday@group.v.calendar.google.com/public/basic.ics'),
+    $feed,
+    'Unencoded # and @ encoded'
+);
+assert_eq(
+    normalizeCalendarUrl('https://calendar.google.com/calendar/ical/team%40group.calendar.google.com/public/basic'),
+    'https://calendar.google.com/calendar/ical/team%40group.calendar.google.com/public/basic.ics',
+    'Missing .ics suffix added'
+);
+assert_eq(
+    normalizeCalendarUrl('https://calendar.google.com/calendar/ical/team%40group.calendar.google.com/private-abc123/basic.ics'),
+    'https://calendar.google.com/calendar/ical/team%40group.calendar.google.com/private-abc123/basic.ics',
+    'Secret address preserved'
+);
+
+// ============================================================
+echo "\nTest 18: normalizeCalendarUrl converts webcal and a missing scheme\n";
+assert_eq(
+    normalizeCalendarUrl('webcal://calendar.google.com/calendar/ical/team%40group.calendar.google.com/public/basic.ics'),
+    'https://calendar.google.com/calendar/ical/team%40group.calendar.google.com/public/basic.ics',
+    'webcal:// becomes https://'
+);
+assert_eq(
+    normalizeCalendarUrl('webcals://example.com/cal.ics'),
+    'https://example.com/cal.ics',
+    'webcals:// becomes https://'
+);
+assert_eq(
+    normalizeCalendarUrl('calendar.google.com/calendar/ical/team%40group.calendar.google.com/public/basic.ics'),
+    'https://calendar.google.com/calendar/ical/team%40group.calendar.google.com/public/basic.ics',
+    'Missing scheme filled in'
+);
+
+// ============================================================
+echo "\nTest 19: normalizeCalendarUrl rewrites Google page links to the feed\n";
+assert_eq(
+    normalizeCalendarUrl('https://calendar.google.com/calendar/embed?src=en.usa%23holiday%40group.v.calendar.google.com&ctz=Europe%2FBerlin'),
+    $feed,
+    'embed?src= link becomes the iCal feed'
+);
+assert_eq(
+    normalizeCalendarUrl('https://calendar.google.com/calendar/embed?src=a%40group.calendar.google.com&src=b%40group.calendar.google.com'),
+    'https://calendar.google.com/calendar/ical/a%40group.calendar.google.com/public/basic.ics',
+    'First src wins when an embed link carries several'
+);
+// cid is base64url of the calendar ID — the "get shareable link" form
+$cid = rtrim(strtr(base64_encode('en.usa#holiday@group.v.calendar.google.com'), '+/', '-_'), '=');
+assert_eq(
+    normalizeCalendarUrl('https://calendar.google.com/calendar/u/0?cid=' . $cid),
+    $feed,
+    'cid= share link becomes the iCal feed'
+);
+assert_eq(
+    normalizeCalendarUrl('https://calendar.google.com/calendar/r?cid=team%40group.calendar.google.com'),
+    'https://calendar.google.com/calendar/ical/team%40group.calendar.google.com/public/basic.ics',
+    'cid carrying a raw ID also works'
+);
+
+// ============================================================
+echo "\nTest 20: normalizeCalendarUrl accepts a bare Calendar ID\n";
+assert_eq(
+    normalizeCalendarUrl('en.usa#holiday@group.v.calendar.google.com'),
+    $feed,
+    'Bare Calendar ID becomes a public feed URL'
+);
+assert_eq(
+    normalizeCalendarUrl('someone@gmail.com'),
+    'https://calendar.google.com/calendar/ical/someone%40gmail.com/public/basic.ics',
+    'A personal calendar address is a Calendar ID too'
+);
+
+// ============================================================
+echo "\nTest 21: normalizeCalendarUrl leaves other providers alone\n";
+assert_eq(
+    normalizeCalendarUrl('https://outlook.office365.com/owa/calendar/abc/reachcalendar.ics'),
+    'https://outlook.office365.com/owa/calendar/abc/reachcalendar.ics',
+    'Non-Google feed untouched'
+);
+assert_eq(normalizeCalendarUrl(''), null, 'Empty input rejected');
+assert_eq(normalizeCalendarUrl('   '), null, 'Whitespace-only input rejected');
+assert_eq(normalizeCalendarUrl('not a url at all'), null, 'Prose rejected');
+assert_eq(normalizeCalendarUrl('file:///etc/passwd'), null, 'A hostless scheme like file:// is rejected');
+
+// ============================================================
+echo "\nTest 22: icsContentError accepts a calendar and names what else arrived\n";
+assert_eq(
+    icsContentError("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nEND:VCALENDAR\r\n", 'text/calendar; charset=utf-8', 'https://calendar.google.com/x'),
+    null,
+    'A real calendar passes'
+);
+assert_eq(
+    icsContentError("\xEF\xBB\xBF\r\nBEGIN:VCALENDAR\r\nEND:VCALENDAR", 'text/plain', 'https://example.com/c.ics'),
+    null,
+    'Leading BOM and blank lines tolerated'
+);
+$err = icsContentError('<!DOCTYPE html><html><body>Calendar</body></html>', 'text/html; charset=utf-8', 'https://calendar.google.com/calendar/embed?src=x');
+assert_not_null($err, 'A Google HTML page is an error');
+assert_contains($err, 'Public address in iCal format', 'Google page error says which link to copy');
+$err = icsContentError('<html></html>', 'text/html', 'https://example.com/cal');
+assert_not_null($err, 'A non-Google HTML page is an error');
+assert_contains($err, '.ics', 'Non-Google page error points at .ics');
+$err = icsContentError('{"events":[]}', 'application/json', 'https://example.com/cal');
+assert_contains($err, 'application/json', 'Content type reported back');
+$err = icsContentError('nope', "text/plain\r\nX-Injected: <script>", 'https://example.com/cal');
+assert_eq(strpos($err, '<script>'), false, 'Content type sanitised before being echoed');
+
+// ============================================================
 $total = $passed + $failed;
 echo "\n" . str_repeat('=', 50) . "\n";
 echo "PlannerFunctions Tests: $passed passed, $failed failed ($total total)\n";

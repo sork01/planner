@@ -1220,7 +1220,9 @@ function renderSidebarEvent(evt, isPast) {
         document.getElementById('icsFile').value = '';
         var urlInput = document.getElementById('icsUrl');
         if (urlInput) urlInput.value = '';
-        document.getElementById('importStatus').textContent = '';
+        var status = document.getElementById('importStatus');
+        status.className = 'text-sm text-zinc-400';
+        status.textContent = '';
     }
 
     function closeImportModal() {
@@ -1259,18 +1261,22 @@ function renderSidebarEvent(evt, isPast) {
             showToast('Import not available in demo mode');
             return;
         }
-        document.getElementById('importStatus').textContent = 'Fetching from URL...';
+        var status = document.getElementById('importStatus');
+        status.className = 'text-sm text-zinc-400';
+        status.textContent = 'Fetching from URL...';
         var result = await makeApiCall('import_ics_url', { url: url, import_source: 'url', import_filename: url });
         if (result.status === 'success') {
             var count = result.count || 0;
-            document.getElementById('importStatus').textContent = '';
+            status.textContent = '';
             showToast('Imported ' + count + ' events from URL');
             closeImportModal();
             await loadEvents();
             renderAll();
         } else {
-            document.getElementById('importStatus').textContent = '';
-            showToast(result.message || 'Failed to import from URL');
+            // The URL errors carry instructions (which Google link to copy, that the
+            // calendar must be public) and are too long for a five-second toast.
+            status.className = 'text-sm text-red-400 leading-relaxed';
+            status.textContent = result.message || 'Failed to import from URL';
         }
     }
 

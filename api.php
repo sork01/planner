@@ -221,20 +221,23 @@ if ($method === 'POST') {
     }
 
     if ($action === 'import_ics_url') {
-        $url = $input['url'] ?? '';
-        if (empty($url) || !filter_var($url, FILTER_VALIDATE_URL)) {
-            echo json_encode(['status' => 'error', 'message' => 'Invalid URL']);
+        // Accept every form Google Calendar offers (page link, cid link, bare
+        // Calendar ID, webcal) and turn it into the iCal feed before validating.
+        $url = normalizeCalendarUrl($input['url'] ?? '');
+        if ($url === null || !filter_var($url, FILTER_VALIDATE_URL)) {
+            echo json_encode(['status' => 'error', 'message' => 'That does not look like a calendar address. Paste a link ending in .ics, or a Google Calendar ID.']);
             exit;
         }
         $allowed = false;
-        foreach (['http://', 'https://', 'webcal://', 'webcals://'] as $prefix) {
+        foreach (['http://', 'https://'] as $prefix) {
             if (stripos($url, $prefix) === 0) { $allowed = true; break; }
         }
         if (!$allowed) {
             echo json_encode(['status' => 'error', 'message' => 'Only http/https/webcal URLs are allowed']);
             exit;
         }
-        $url = str_ireplace(['webcal://', 'webcals://'], ['https://', 'https://'], $url);
+        // Report the URL that was actually fetched, not the one that was pasted.
+        $input['url'] = $url;
 
         // SSRF mitigation: resolve the hostname, reject anything resolving to a
         // private/internal/reserved address (blocks probing the Docker network),
@@ -270,12 +273,46 @@ if ($method === 'POST') {
             CURLOPT_USERAGENT => 'Planner/1.0',
             CURLOPT_RESOLVE => ["{$host}:{$port}:{$resolveIp}"],
             CURLOPT_SSL_VERIFYPEER => true,
+            CURLOPT_HTTPHEADER => ['Accept: text/calendar, text/plain;q=0.5'],
+            // A feed is not a download; cap it rather than reading it all into memory.
+            CURLOPT_MAXFILESIZE => ICS_MAX_BYTES,
+            CURLOPT_NOPROGRESS => false,
+            CURLOPT_PROGRESSFUNCTION => function ($ch, $dlTotal, $dlNow) {
+                return $dlNow > ICS_MAX_BYTES ? 1 : 0;
+            },
         ]);
         $icsData = curl_exec($ch);
         $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        $contentType = (string)curl_getinfo($ch, CURLINFO_CONTENT_TYPE);
         curl_close($ch);
+        if ($icsData !== false && strlen($icsData) > ICS_MAX_BYTES) {
+            echo json_encode(['status' => 'error', 'message' => 'That calendar is too large to import (over ' . (int)(ICS_MAX_BYTES / 1048576) . ' MB).']);
+            exit;
+        }
+        $isGoogle = stripos($url, 'google.com') !== false;
         if ($icsData === false || $httpCode >= 400) {
-            echo json_encode(['status' => 'error', 'message' => 'Could not fetch the URL. Check that it\'s accessible.']);
+            // Google answers 404 for a calendar that exists but is not shared publicly,
+            // which is the single most likely reason an otherwise correct link fails.
+            if ($isGoogle && ($httpCode === 404 || $httpCode === 403)) {
+                $msg = 'Google returned "not found" for that calendar. It has to be set to "Make available to public" under the calendar\'s Access permissions before its iCal address works.';
+            } else {
+                $msg = 'Could not fetch the URL. Check that it\'s accessible.';
+            }
+            echo json_encode(['status' => 'error', 'message' => $msg]);
+            exit;
+        }
+        if ($httpCode >= 300 && $httpCode < 400) {
+            // Redirects are deliberately not followed — the target would bypass the IP
+            // check above. A Google page link redirects to a sign-in; say so, because
+            // the body of such a response is empty and explains nothing on its own.
+            echo json_encode(['status' => 'error', 'message' => $isGoogle
+                ? 'That link sends a browser somewhere else to sign in, so it is not a calendar feed. ' . googleFeedHint()
+                : 'That URL redirects elsewhere, and redirects are not followed. Use the address it points at directly.']);
+            exit;
+        }
+        $contentError = icsContentError($icsData, $contentType, $url);
+        if ($contentError !== null) {
+            echo json_encode(['status' => 'error', 'message' => $contentError]);
             exit;
         }
         $input['ics_content'] = $icsData;

@@ -198,6 +198,39 @@ $res = post($base . 'api.php', ['action' => 'import_ics_url', 'url' => 'http://g
 $body = json_decode($res['body'], true);
 assert_eq($body['status'] ?? '', 'error', 'internal Docker hostname should be rejected');
 
+echo "\nTest 17: import_ics_url imports a public Google Calendar from its embed link\n";
+// The link Google's UI puts in front of people is the embed page, not the feed;
+// it must be rewritten to the iCal address before fetching. Needs outbound HTTPS.
+$res = post($base . 'api.php', [
+    'action' => 'import_ics_url',
+    'url' => 'https://calendar.google.com/calendar/embed?src=en.usa%23holiday%40group.v.calendar.google.com&ctz=Europe%2FBerlin',
+    'import_source' => 'url',
+], $csrf2);
+$body = json_decode($res['body'], true);
+assert_eq($body['status'] ?? ($body['message'] ?? 'no response'), 'success', 'Google embed link imports (needs outbound HTTPS)');
+assert_true(($body['count'] ?? 0) > 0, 'Imported at least one event from Google');
+
+echo "\nTest 18: import_ics_url accepts a bare Google Calendar ID\n";
+$res = post($base . 'api.php', [
+    'action' => 'import_ics_url',
+    'url' => 'en.usa#holiday@group.v.calendar.google.com',
+    'import_source' => 'url',
+], $csrf2);
+$body = json_decode($res['body'], true);
+assert_eq($body['status'] ?? ($body['message'] ?? 'no response'), 'success', 'Bare Calendar ID imports');
+
+echo "\nTest 19: import_ics_url explains a Google page that is not a feed\n";
+$res = post($base . 'api.php', ['action' => 'import_ics_url', 'url' => 'https://calendar.google.com/calendar/'], $csrf2);
+$body = json_decode($res['body'], true);
+assert_eq($body['status'] ?? '', 'error', 'A Google web page is an error');
+assert_contains($body['message'] ?? '', 'Public address in iCal format', 'Error says which link to copy instead');
+
+echo "\nTest 20: import_ics_url rejects something that is not an address at all\n";
+$res = post($base . 'api.php', ['action' => 'import_ics_url', 'url' => 'my work calendar'], $csrf2);
+$body = json_decode($res['body'], true);
+assert_eq($body['status'] ?? '', 'error', 'Prose is rejected');
+assert_contains($body['message'] ?? '', 'calendar address', 'Rejection names what is expected');
+
 // ============================================================
 echo "\n=== Cleanup ===\n";
 

@@ -356,9 +356,12 @@ $displayName = htmlspecialchars($user['display_name']);
                 <div>
                     <label class="block text-sm text-zinc-400 mb-1">Import from URL</label>
                     <div class="flex gap-2">
-                        <input id="icsUrl" type="url" placeholder="https://calendar.google.com/calendar/ical/.../basic.ics" class="flex-1 bg-zinc-800 border border-zinc-700 rounded-2xl px-4 py-3 focus:outline-none focus:border-violet-500 transition text-sm">
+                        <input id="icsUrl" type="text" inputmode="url" autocomplete="off" spellcheck="false" placeholder="Google Calendar link, .ics address or Calendar ID" class="flex-1 bg-zinc-800 border border-zinc-700 rounded-2xl px-4 py-3 focus:outline-none focus:border-violet-500 transition text-sm">
                         <button onclick="importICSUrl()" class="bg-violet-600 hover:bg-violet-500 px-5 py-3 rounded-2xl text-sm font-medium transition whitespace-nowrap">Fetch</button>
                     </div>
+                    <p class="mt-2 text-xs text-zinc-500 leading-relaxed">
+                        For a Google Calendar: Settings &rarr; pick the calendar &rarr; <span class="text-zinc-400">Integrate calendar</span> &rarr; copy the <span class="text-zinc-400">Public address in iCal format</span>. A <span class="text-zinc-400">calendar.google.com/calendar/embed?src=&hellip;</span> link or a bare Calendar ID works too. The calendar has to be public.
+                    </p>
                 </div>
                 <div class="flex items-center gap-4 text-zinc-600">
                     <div class="flex-1 h-px bg-zinc-800"></div>

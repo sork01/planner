@@ -116,3 +116,140 @@ function generateICS($events) {
     $ics .= "END:VCALENDAR\r\n";
     return $ics;
 }
+
+/**
+ * Google Calendar hands out at least four different links for one calendar and
+ * only one of them is a feed a calendar app can read. Turn whatever was pasted
+ * into a fetchable ICS URL, or return null if it cannot be one at all.
+ *
+ * Handled:
+ *   - the iCal feed itself (public/basic.ics, private-<key>/basic.ics, .../full)
+ *   - the embed/render page link      (…/calendar/embed?src=<id>)
+ *   - the "get shareable link" form   (…/calendar/u/0?cid=<base64url of id>)
+ *   - a bare Calendar ID              (abc123@group.calendar.google.com)
+ *   - webcal:// and webcals://
+ *   - a missing scheme (calendar.google.com/calendar/ical/…)
+ * A feed on any other host is passed through untouched.
+ */
+function normalizeCalendarUrl($raw) {
+    $url = trim((string)$raw);
+    $url = trim($url, "<>\"' \t\r\n");
+    if ($url === '') return null;
+
+    // webcal is a scheme for handing a URL to a calendar app; on the wire it is https
+    if (preg_match('#^webcals?://#i', $url)) {
+        $url = 'https://' . preg_replace('#^webcals?://#i', '', $url);
+    }
+
+    // A bare Calendar ID is what Google's settings page shows above the feed URLs,
+    // and it is the shortest thing on that page, so it is what people copy.
+    if (isGoogleCalendarId($url)) {
+        return googleIcalUrl($url);
+    }
+
+    if (!preg_match('#^[a-z][a-z0-9+.\-]*://#i', $url)) {
+        // "calendar.google.com/calendar/ical/…" — no scheme, but still a URL
+        if (!preg_match('#^[A-Za-z0-9.\-]+\.[A-Za-z]{2,}([/?]|$)#', $url)) return null;
+        $url = 'https://' . $url;
+    }
+
+    $parts = parse_url($url);
+    if (!$parts || empty($parts['host'])) return null;
+    $host = strtolower($parts['host']);
+    if ($host !== 'calendar.google.com' && $host !== 'www.google.com' && $host !== 'google.com') {
+        return $url; // another provider's feed — not ours to rewrite
+    }
+
+    $query = $parts['query'] ?? '';
+
+    // Already a feed URL: normalise the ID's encoding and make sure it ends in .ics.
+    // Split the raw string rather than parse_url()'s path: an unencoded '#' in an ID
+    // (en.usa#holiday@…) is a URL fragment to parse_url and to curl, so the path stops
+    // at "en.usa" and Google answers 404 for a calendar that is public.
+    $icalPos = stripos($url, '/calendar/ical/');
+    if ($icalPos !== false) {
+        $rest = explode('?', substr($url, $icalPos + 15), 2)[0];
+        $seg = explode('/', $rest);
+        if (count($seg) >= 3 && $seg[0] !== '' && $seg[1] !== '' && $seg[2] !== '') {
+            $id = rawurldecode($seg[0]);
+            $access = preg_match('/^(public|private(-[A-Za-z0-9_\-]+)?)$/i', $seg[1]) ? strtolower($seg[1]) : $seg[1];
+            $file = $seg[2];
+            if (!preg_match('/\.ics$/i', $file)) $file .= '.ics';
+            return 'https://calendar.google.com/calendar/ical/' . rawurlencode($id) . '/' . $access . '/' . $file;
+        }
+    }
+
+    // A page link (embed / render / the cid share link) — dig the calendar ID out of it.
+    $srcs = googleQueryValues($query, 'src');
+    foreach ($srcs as $src) {
+        if (isGoogleCalendarId($src)) return googleIcalUrl($src);
+    }
+    foreach (googleQueryValues($query, 'cid') as $cid) {
+        $id = decodeGoogleCid($cid);
+        if ($id !== null) return googleIcalUrl($id);
+    }
+
+    return $url; // a Google page we cannot rewrite; the content check explains why
+}
+
+/** Is this a Google calendar ID? Note '#' is legal in one (en.usa#holiday@…). */
+function isGoogleCalendarId($s) {
+    return (bool)preg_match('/^[A-Za-z0-9._%+#\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$/', (string)$s);
+}
+
+function googleIcalUrl($id) {
+    return 'https://calendar.google.com/calendar/ical/' . rawurlencode($id) . '/public/basic.ics';
+}
+
+/** All values for one query key, in order — Google's embed links repeat src=. */
+function googleQueryValues($query, $key) {
+    $out = [];
+    foreach (explode('&', (string)$query) as $pair) {
+        if ($pair === '') continue;
+        $eq = strpos($pair, '=');
+        if ($eq === false) continue;
+        if (urldecode(substr($pair, 0, $eq)) !== $key) continue;
+        $out[] = urldecode(substr($pair, $eq + 1));
+    }
+    return $out;
+}
+
+/** cid is base64url of the calendar ID — except when it is already the ID. */
+function decodeGoogleCid($cid) {
+    if (isGoogleCalendarId($cid)) return $cid;
+    $b64 = strtr($cid, '-_', '+/');
+    $pad = strlen($b64) % 4;
+    if ($pad) $b64 .= str_repeat('=', 4 - $pad);
+    $decoded = base64_decode($b64, true);
+    if ($decoded !== false && isGoogleCalendarId($decoded)) return $decoded;
+    return null;
+}
+
+/**
+ * A fetch that returns something other than a calendar must say so. Every failure
+ * mode here otherwise arrives as "No valid events found", which reads as an empty
+ * calendar rather than as the wrong link.
+ * Returns an error message, or null when the body really is a calendar.
+ */
+function icsContentError($body, $contentType, $url) {
+    $head = ltrim(substr((string)$body, 0, 8192), "\xEF\xBB\xBF \t\r\n");
+    if (stripos($head, 'BEGIN:VCALENDAR') !== false) return null;
+
+    $isGoogle = stripos((string)$url, 'google.com') !== false;
+    $looksHtml = stripos((string)$contentType, 'html') !== false
+        || stripos($head, '<html') !== false
+        || stripos($head, '<!doctype') !== false;
+
+    if ($looksHtml) {
+        return $isGoogle
+            ? 'That is a Google Calendar web page, not a calendar feed. ' . googleFeedHint()
+            : 'That URL returned a web page, not a calendar feed. Look for a link ending in .ics.';
+    }
+    $ct = preg_replace('/[^A-Za-z0-9\/;=. \-]/', '', substr((string)$contentType, 0, 60));
+    return 'That URL did not return calendar data' . ($ct !== '' ? ' (got ' . $ct . ')' : '') . '.';
+}
+
+/** Where the one link that actually is a feed lives in Google's UI. */
+function googleFeedHint() {
+    return 'In Google Calendar go to Settings, pick the calendar, open "Integrate calendar" and copy the "Public address in iCal format" (it ends in .ics).';
+}
