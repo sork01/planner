@@ -324,6 +324,13 @@ $displayName = htmlspecialchars($user['display_name']);
                     <input id="eventRecurrenceEnd" type="date" class="w-full bg-zinc-800 border border-zinc-700 rounded-2xl px-4 py-3 focus:outline-none focus:border-violet-500 transition">
                 </div>
                 <div>
+                    <label class="block text-sm text-zinc-400 mb-1">Where</label>
+                    <div class="flex gap-2">
+                        <input id="eventLocation" type="text" placeholder="Address or place" class="flex-1 min-w-0 bg-zinc-800 border border-zinc-700 rounded-2xl px-4 py-3 focus:outline-none focus:border-violet-500 transition">
+                        <button type="button" onclick="openMapForField()" class="shrink-0 px-4 py-3 rounded-2xl border border-zinc-700 hover:bg-zinc-800 transition" title="Show this address on a map">&#128506;&#65039; Map</button>
+                    </div>
+                </div>
+                <div>
                     <label class="block text-sm text-zinc-400 mb-1">Description</label>
                     <textarea id="eventDesc" rows="3" class="w-full bg-zinc-800 border border-zinc-700 rounded-2xl px-4 py-3 focus:outline-none focus:border-violet-500 transition resize-none"></textarea>
                 </div>
@@ -464,6 +471,7 @@ $displayName = htmlspecialchars($user['display_name']);
           // Every markup change that calls a newly added function then fails silently
           // (an inline onclick throws a ReferenceError and the button just does nothing).
           // Versioning by mtime makes that pairing impossible. ?>
+    <script src="js/maps.js?v=<?= filemtime(__DIR__ . '/js/maps.js') ?>"></script>
     <script src="js/app.js?v=<?= filemtime(__DIR__ . '/js/app.js') ?>"></script>
 </body>
 </html>

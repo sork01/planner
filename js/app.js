@@ -138,10 +138,32 @@ function initTimeSelects() {
 
     function isToday(d) { return sameDay(d, new Date()); }
 
+    // Text-node serialisation escapes only & < >, so the usual textContent/innerHTML
+    // idiom is wrong the moment its result lands inside a quoted attribute (this file
+    // puts a title= on every timed event). Escape the quotes too — see the escaper
+    // note in www/AGENTS.md.
+    var ESC_MAP = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
     function escHtml(str) {
-        var div = document.createElement('div');
-        div.textContent = str;
-        return div.innerHTML;
+        return String(str === null || str === undefined ? '' : str)
+            .replace(/[&<>"']/g, function(c) { return ESC_MAP[c]; });
+    }
+
+    // js/maps.js — a separate file because it is the one piece of this that can be
+    // unit tested under Node (tests/maps.test.mjs).
+    function mapUrlFor(location) {
+        return (window.PlannerMaps && window.PlannerMaps.mapUrl(location)) || null;
+    }
+
+    function openMap(location) {
+        var url = mapUrlFor(location);
+        if (!url) { showToast('Add an address in the Where field first.'); return; }
+        window.open(url, '_blank', 'noopener');
+    }
+
+    // The Map button beside the Where field, which reads what is typed right now
+    // rather than what was saved.
+    function openMapForField() {
+        openMap(document.getElementById('eventLocation').value);
     }
 
     function showToast(message, undoCallback) {
@@ -342,12 +364,12 @@ function initTimeSelects() {
                 { id: 'd1', title: 'Team standup', date: today, type: 'meeting', start_time: '09:00', end_time: '09:30', description: 'Daily sync', color: 'blue', created_at: '', completed: false, all_day: false, recurrence: 'none' },
                 { id: 'd2', title: 'Review PRs', date: today, type: 'task', start_time: '10:00', end_time: '11:30', description: 'Review open pull requests', color: 'violet', created_at: '', completed: false, all_day: false, recurrence: 'none' },
                 { id: 'd3', title: 'Project deadline', date: tomorrow, type: 'deadline', start_time: '17:00', end_time: '', description: 'Submit final deliverables', color: 'red', created_at: '', completed: false, all_day: false, recurrence: 'none' },
-                { id: 'd4', title: 'Lunch with Alex', date: tomorrow, type: 'meeting', start_time: '12:00', end_time: '13:00', description: '', color: 'emerald', created_at: '', completed: false, all_day: false, recurrence: 'none' },
+                { id: 'd4', title: 'Lunch with Alex', date: tomorrow, type: 'meeting', start_time: '12:00', end_time: '13:00', location: 'Kungsgatan 12, Stockholm', description: '', color: 'emerald', created_at: '', completed: false, all_day: false, recurrence: 'none' },
                 { id: 'd5', title: 'Write docs', date: dayAfter, type: 'task', start_time: '14:00', end_time: '16:00', description: 'API documentation', color: 'amber', created_at: '', completed: false, all_day: false, recurrence: 'none' },
                 { id: 'd6', title: 'Gym', date: yesterday, type: 'task', start_time: '07:00', end_time: '08:00', description: 'Morning workout', color: 'cyan', created_at: '', completed: true, all_day: false, recurrence: 'none' },
                 { id: 'd7', title: 'Weekly review', date: nextWeek, type: 'meeting', start_time: '10:00', end_time: '11:00', description: 'Team retrospective', color: 'blue', created_at: '', completed: false, all_day: false, recurrence: 'weekly', recurrence_interval: 1, recurrence_byday: null },
                 { id: 'd8', title: 'Birthday party', date: dayAfter, type: 'meeting', start_time: '', end_time: '', description: "Sam's birthday", color: 'pink', created_at: '', completed: false, all_day: true, recurrence: 'none' },
-                { id: 'd9', title: 'Conference', date: today, type: 'meeting', start_time: '09:00', end_time: '17:00', description: 'Tech summit downtown', color: 'blue', created_at: '', completed: false, all_day: false, recurrence: 'none', end_date: dayAfter }
+                { id: 'd9', title: 'Conference', date: today, type: 'meeting', start_time: '09:00', end_time: '17:00', location: 'Stockholm Waterfront Congress Centre', description: 'Tech summit downtown', color: 'blue', created_at: '', completed: false, all_day: false, recurrence: 'none', end_date: dayAfter }
             ];
             return;
         }
@@ -365,7 +387,7 @@ function initTimeSelects() {
         if (searchQuery) {
             var q = searchQuery.toLowerCase();
             filtered = filtered.filter(function(e) {
-                return e.title.toLowerCase().includes(q) || (e.description || '').toLowerCase().includes(q);
+                return e.title.toLowerCase().includes(q) || (e.description || '').toLowerCase().includes(q) || (e.location || '').toLowerCase().includes(q);
             });
         }
         return filtered;
@@ -616,7 +638,7 @@ html += '<div class="border-r border-zinc-800' + todayClass + '" data-drop-date=
                 html += '<div class="cal-event absolute left-1 right-1 rounded-lg px-2 py-1 text-xs overflow-hidden z-20 cursor-pointer' + completedClass + '" ' +
                     'style="top:' + topOffset + 'px;height:' + height + 'px;background:' + color.bg + ';border-left:3px solid ' + color.border + ';" ' +
                     'draggable="true" data-event-id="' + evt.id + '" ' +
-                    'onclick="window._editEvent(\'' + evt.id + '\')" title="' + escHtml(evt.title) + '">' +
+                    'onclick="window._editEvent(\'' + evt.id + '\')" title="' + escHtml(evt.title + (evt.location ? ' \u2014 ' + evt.location : '')) + '">' +
                     '<div class="font-medium truncate evt-title" style="color:' + color.text + '">' + TYPE_ICONS[evt.type] + ' ' + escHtml(evt.title) + recurrenceBadge + (evt.completed ? ' ✓' : '') + '</div>' +
                     (timeLabel ? '<div class="text-zinc-400 truncate">' + timeLabel + '</div>' : '') +
                     '</div>';
@@ -930,6 +952,10 @@ function renderSidebarEvent(evt, isPast) {
             '<svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>' +
             '</button></div>' +
             '<div class="text-xs text-zinc-500 mt-0.5">' + dateLabel + (timeLabel && timeLabel !== dateLabel ? ' \u00b7 ' + timeLabel : '') + '</div>' +
+            (evt.location ? '<div class="text-xs text-zinc-500 mt-0.5 flex items-center gap-1">' +
+                '<span class="truncate">\ud83d\udccd ' + escHtml(evt.location) + '</span>' +
+                '<button onclick="event.stopPropagation();window._openMap(\'' + evt.id + '\')" class="shrink-0 text-violet-400 hover:text-violet-300 transition" title="Show on a map">Map</button>' +
+                '</div>' : '') +
             (evt.description ? '<div class="text-xs text-zinc-500 mt-0.5 truncate">' + escHtml(evt.description) + '</div>' : '') +
             '</div>';
     }
@@ -961,6 +987,7 @@ function renderSidebarEvent(evt, isPast) {
         document.getElementById('eventStart').value = hour !== undefined ? String(hour).padStart(2,'0') + ':00' : '09:00';
         document.getElementById('eventEnd').value = hour !== undefined ? String(Math.min(hour+1,23)).padStart(2,'0') + ':00' : '10:00';
         syncHiddenToSelects();
+        document.getElementById('eventLocation').value = '';
         document.getElementById('eventDesc').value = '';
         document.getElementById('eventAllDay').checked = false;
         document.getElementById('timeFields').style.display = '';
@@ -991,6 +1018,7 @@ function renderSidebarEvent(evt, isPast) {
         document.getElementById('eventStart').value = evt.start_time || '';
         document.getElementById('eventEnd').value = evt.end_time || '';
         syncHiddenToSelects();
+        document.getElementById('eventLocation').value = evt.location || '';
         document.getElementById('eventDesc').value = evt.description || '';
         document.getElementById('eventAllDay').checked = !!evt.all_day;
         toggleAllDayDisplay(!!evt.all_day);
@@ -1075,6 +1103,7 @@ function renderSidebarEvent(evt, isPast) {
             type: document.getElementById('eventType').value,
             start_time: isAllDay ? '' : (document.getElementById('eventStart').value || parsed.start_time || ''),
             end_time: isAllDay ? '' : (document.getElementById('eventEnd').value || parsed.end_time || ''),
+            location: document.getElementById('eventLocation').value.trim(),
             description: document.getElementById('eventDesc').value.trim(),
             color: selectedColor,
             all_day: isAllDay,
@@ -1532,6 +1561,14 @@ function renderSidebarEvent(evt, isPast) {
         }
     };
 
+    // Opening a map from an event card. The id is looked up here rather than
+    // interpolating the address into an inline handler, where escaping is not
+    // sufficient — the HTML parser decodes entities before the JS is parsed.
+    window._openMap = function(id) {
+        var evt = events.find(function(e) { return e.id === id; });
+        if (evt) openMap(evt.location);
+    };
+
     window._quickDelete = async function(id) {
         var evt = events.find(function(e) { return e.id === id; });
         if (!evt) return;
@@ -1567,6 +1604,7 @@ function renderSidebarEvent(evt, isPast) {
     window.closeKeyboardHelp = closeKeyboardHelp;
     window.toggleMobileSidebar = toggleMobileSidebar;
     window.toggleAllDay = toggleAllDay;
+    window.openMapForField = openMapForField;
     window.toggleByday = toggleByday;
     window.openManageModal = openManageModal;
     window.closeManageModal = closeManageModal;

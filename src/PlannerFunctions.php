@@ -92,6 +92,9 @@ function generateICS($events) {
             $ics .= "BEGIN:VEVENT\r\nDTSTART;VALUE=DATE:{$dtStart}\r\nDTEND;VALUE=DATE:{$dtEnd}\r\n";
         }
         $ics .= "SUMMARY:" . addcslashes($evt['title'], "\r\n;,:") . "\r\n";
+        if (!empty($evt['location'])) {
+            $ics .= "LOCATION:" . addcslashes($evt['location'], "\r\n;,:") . "\r\n";
+        }
         if (!empty($evt['description'])) {
             $ics .= "DESCRIPTION:" . addcslashes($evt['description'], "\r\n;,:") . "\r\n";
         }
@@ -255,6 +258,20 @@ function googleFeedHint() {
 }
 
 /**
+ * Undo RFC 5545 text escaping: \, \; \n and a literal backslash. Our own export
+ * also escapes ':' (see generateICS), so that one is undone here as well and a
+ * location survives an export/import round trip unchanged.
+ */
+function icsUnescapeText($val) {
+    // One left-to-right pass, so an escaped backslash cannot be re-read as the
+    // start of the next escape ("\\\\n" is a backslash then an n, not a newline).
+    $out = preg_replace_callback('/\\\\(.)/s', function ($m) {
+        return ($m[1] === 'n' || $m[1] === 'N') ? ' ' : $m[1];
+    }, (string)$val);
+    return trim(str_replace(["\r\n", "\n", "\r"], ' ', $out));
+}
+
+/**
  * Parse ICS text into event records. Lifted out of api.php unchanged so that the
  * one-off import and a linked calendar's re-sync cannot drift apart, and so the
  * parser is reachable from a unit test at all.
@@ -290,6 +307,11 @@ function parseIcs($icsData, $importSource = null) {
                 $current['title'] = rtrim(str_replace(['\\n', '\\N', "\r\n", "\n", "\r"], ' ', $val));
             } elseif ($propUpper === 'DESCRIPTION') {
                 $current['description'] = rtrim(str_replace(['\\n', '\\N', "\r\n", "\n", "\r"], ' ', $val));
+            } elseif ($propUpper === 'LOCATION') {
+                // Unlike SUMMARY and DESCRIPTION this one is unescaped, because it
+                // becomes a map query: a feed writes an address as
+                // "Street 1\, 12345 City" and those backslashes would be searched for.
+                $current['location'] = icsUnescapeText($val);
             } elseif ($propUpper === 'DTSTART') {
                 $isDateOnly = stripos($propPart, 'VALUE=DATE') !== false;
                 $isUtc = substr($val, -1) === 'Z';

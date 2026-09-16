@@ -267,6 +267,39 @@ $body = json_decode($res['body'], true);
 assert_eq($body['status'] ?? '', 'error', 'Prose is rejected');
 assert_contains($body['message'] ?? '', 'calendar address', 'Rejection names what is expected');
 
+echo "\nTest 24: an event's address round-trips through the API and into the export\n";
+$addr = 'Drottninggatan 1, 111 51 Stockholm';
+$res = post($base . 'api.php', [
+    'action' => 'add',
+    'event' => [
+        'title' => 'Where test',
+        'date' => date('Y-m-d'),
+        'type' => 'meeting',
+        'location' => $addr,
+    ],
+], $csrf2);
+$body = json_decode($res['body'], true);
+assert_eq($body['status'] ?? '', 'success', 'Event with a location is created');
+assert_eq($body['event']['location'] ?? '', $addr, 'The API echoes the address back');
+$evtId = $body['event']['id'] ?? '';
+$res = get($base . 'api.php');
+$body = json_decode($res['body'], true);
+$stored = null;
+foreach ($body['events'] ?? [] as $e) { if (($e['id'] ?? '') === $evtId) $stored = $e; }
+assert_eq($stored['location'] ?? '', $addr, 'and it is stored with the event');
+$res = get($base . 'api.php?action=export_ics');
+assert_contains($res['body'] ?? '', 'LOCATION:Drottninggatan 1\, 111 51 Stockholm', 'The export carries it as LOCATION');
+
+echo "\nTest 25: the Where field and its Map button are on the page\n";
+$res = get($base);
+assert_contains($res['body'], 'id="eventLocation"', 'The event modal has a Where field');
+assert_contains($res['body'], 'openMapForField()', 'and a Map button wired to it');
+// js/app.js calls window.PlannerMaps, so a page that forgets the script tag
+// leaves a button that silently does nothing.
+assert_contains($res['body'], 'js/maps.js?v=', 'maps.js is loaded, and cache-busted like app.js');
+$res = get($base . 'js/maps.js');
+assert_true($res['http_code'] === 200 || $res['http_code'] === 304, 'maps.js is served');
+
 // ============================================================
 echo "\n=== Cleanup ===\n";
 

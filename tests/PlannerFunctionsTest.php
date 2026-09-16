@@ -410,6 +410,50 @@ assert_eq(findCalendar($cals, 'cal_2')['label'], 'Home', 'Finds by id');
 assert_eq(findCalendar($cals, 'cal_9'), null, 'Missing id is null');
 
 // ============================================================
+echo "\nTest 31: generateICS writes a LOCATION, and only when there is one\n";
+$ics = generateICS([
+    ['id' => 'evt_loc', 'title' => 'Standup', 'date' => '2026-09-18', 'type' => 'meeting', 'all_day' => false, 'completed' => false, 'recurrence' => 'none', 'location' => 'Drottninggatan 1, Stockholm'],
+]);
+assert_contains($ics, 'LOCATION:Drottninggatan 1\, Stockholm', 'Address exported, comma escaped');
+$ics = generateICS([
+    ['id' => 'evt_noloc', 'title' => 'Standup', 'date' => '2026-09-18', 'type' => 'meeting', 'all_day' => false, 'completed' => false, 'recurrence' => 'none'],
+]);
+assert_eq(str_contains($ics, 'LOCATION:'), false, 'No LOCATION line for an event without one');
+
+// ============================================================
+echo "\nTest 32: parseIcs reads LOCATION and unescapes it\n";
+// The address becomes a map query, so the feed's backslashes must not survive:
+// searching for "Street 1\, 12345 City" finds nothing.
+$ics = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nSUMMARY:Dentist\r\nLOCATION:Tandl\u{e4}kargatan 5\\, 111 22 Stockholm\\; SE\r\nDTSTART:20260918T090000\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+$parsed = parseIcs($ics);
+assert_eq(count($parsed), 1, 'One event parsed');
+assert_eq($parsed[0]['location'], "Tandl\u{e4}kargatan 5, 111 22 Stockholm; SE", 'Escaped comma and semicolon are undone');
+
+echo "\nTest 33: a folded LOCATION line is unfolded, and an event without one has no location\n";
+$ics = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nSUMMARY:Long\r\nLOCATION:Some Very Long Conference Centre\\,\r\n  Hall B\r\nDTSTART:20260918T090000\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+$parsed = parseIcs($ics);
+assert_eq($parsed[0]['location'], 'Some Very Long Conference Centre, Hall B', 'Folded continuation joined');
+$ics = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nSUMMARY:Bare\r\nDTSTART:20260918T090000\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+$parsed = parseIcs($ics);
+assert_eq(isset($parsed[0]['location']), false, 'No location key when the feed writes none');
+
+echo "\nTest 34: an address survives an export/import round trip unchanged\n";
+// generateICS escapes ':' as well (see the SUMMARY escaping test above), so a
+// location with one comes back with a stray backslash unless parseIcs undoes it.
+$addr = 'Main St: Suite 3, Gate 7; Level 2';
+$ics = generateICS([
+    ['id' => 'evt_rt', 'title' => 'Site visit', 'date' => '2026-09-18', 'type' => 'meeting', 'all_day' => false, 'completed' => false, 'recurrence' => 'none', 'location' => $addr],
+]);
+$parsed = parseIcs($ics);
+assert_eq($parsed[0]['location'], $addr, 'Round trip is lossless');
+
+// ============================================================
+echo "\nTest 35: icsUnescapeText\n";
+assert_eq(icsUnescapeText('A\\nB'), 'A B', 'An escaped newline becomes a space');
+assert_eq(icsUnescapeText('C:\\\\path\\nx'), 'C:\\path x', 'An escaped backslash is not re-read as the next escape');
+assert_eq(icsUnescapeText('  padded  '), 'padded', 'Trimmed');
+
+// ============================================================
 $total = $passed + $failed;
 echo "\n" . str_repeat('=', 50) . "\n";
 echo "PlannerFunctions Tests: $passed passed, $failed failed ($total total)\n";
