@@ -14,12 +14,16 @@
         cyan: { bg: 'rgba(6,182,212,0.25)', border: '#06b6d4', text: '#67e8f9' },
         orange: { bg: 'rgba(249,115,22,0.25)', border: '#f97316', text: '#fdba74' }
     };
-    const START_HOUR = 6;
-    const END_HOUR = 23;
-    const SLOT_HEIGHT = 52;
+    const START_HOUR = 0;
+    const END_HOUR = 24;
+    const SLOT_HEIGHT = 48;
     const MOBILE_SLOT_HEIGHT = 40;
     const RECURRENCE_LABELS = { none: 'Does not repeat', daily: 'Daily', weekly: 'Weekly', monthly: 'Monthly', yearly: 'Yearly' };
     const DAY_ABBR = { SU: 'Sun', MO: 'Mon', TU: 'Tue', WE: 'Wed', TH: 'Thu', FR: 'Fri', SA: 'Sat' };
+    var userSettings = {};
+    var hiddenCalendars = {};
+    var miniMonthDate = new Date();
+    var initialScrollDone = false;
 
     function isMobile() { return window.innerWidth <= 768; }
 
@@ -377,10 +381,28 @@ function initTimeSelects() {
         var data = await resp.json();
         events = data.events || [];
         linkedCalendars = data.calendars || [];
+        userSettings = data.settings || {};
+        linkedCalendars.forEach(function(c) {
+            if (c.visible === false) hiddenCalendars[c.id] = true;
+            else delete hiddenCalendars[c.id];
+        });
+        if (userSettings.local_calendar_visible === false) hiddenCalendars['local'] = true;
+        else delete hiddenCalendars['local'];
+    }
+
+    function getEventColorKey(evt) {
+        if (evt.calendar_id) {
+            var cal = linkedCalendars.find(function(c) { return c.id === evt.calendar_id; });
+            if (cal && cal.color) return cal.color;
+        }
+        return evt.color || TYPE_COLORS[evt.type] || 'violet';
     }
 
     function getFilteredEvents() {
-        var filtered = events;
+        var filtered = events.filter(function(e) {
+            var calKey = e.calendar_id || 'local';
+            return !hiddenCalendars[calKey];
+        });
         if (activeFilter !== 'all') {
             filtered = filtered.filter(function(e) { return e.type === activeFilter; });
         }
@@ -395,12 +417,14 @@ function initTimeSelects() {
 
     function setView(view) {
         currentView = view;
-        var btnWeek = document.getElementById('btnWeek');
-        var btnMonth = document.getElementById('btnMonth');
-        if (btnWeek) btnWeek.className = 'px-4 py-2 text-sm font-medium transition ' + (view === 'week' ? 'bg-zinc-700 text-white' : 'text-zinc-400 hover:text-white');
-        if (btnMonth) btnMonth.className = 'px-4 py-2 text-sm font-medium transition ' + (view === 'month' ? 'bg-zinc-700 text-white' : 'text-zinc-400 hover:text-white');
+        ['Day', 'Week', 'Month', 'Agenda'].forEach(function(v) {
+            var btn = document.getElementById('btn' + v);
+            if (btn) btn.className = 'px-3 py-1.5 text-sm font-medium transition ' + (view === v.toLowerCase() ? 'bg-zinc-700 text-white' : 'text-zinc-400 hover:text-white');
+        });
+        document.getElementById('dayView').classList.toggle('hidden', view !== 'day');
         document.getElementById('weekView').classList.toggle('hidden', view !== 'week');
         document.getElementById('monthView').classList.toggle('hidden', view !== 'month');
+        document.getElementById('agendaView').classList.toggle('hidden', view !== 'agenda');
         var mw = document.getElementById('mobileWeek');
         var mm = document.getElementById('mobileMonth');
         if (mw && mm) {
@@ -413,45 +437,51 @@ function initTimeSelects() {
     }
 
     function navPrev() {
-        if (isMobile() && currentView === 'week') {
+        if ((isMobile() && currentView === 'week') || currentView === 'day') {
             currentDate = new Date(currentDate.getTime() - 86400000);
-        } else if (currentView === 'week') {
+        } else if (currentView === 'week' || currentView === 'agenda') {
             currentDate = new Date(currentDate.getTime() - 7*86400000);
         } else {
             currentDate.setMonth(currentDate.getMonth() - 1);
         }
+        miniMonthDate = new Date(currentDate.getFullYear(), currentDate.getMonth(), 1);
         renderAll();
     }
 
     function navNext() {
-        if (isMobile() && currentView === 'week') {
+        if ((isMobile() && currentView === 'week') || currentView === 'day') {
             currentDate = new Date(currentDate.getTime() + 86400000);
-        } else if (currentView === 'week') {
+        } else if (currentView === 'week' || currentView === 'agenda') {
             currentDate = new Date(currentDate.getTime() + 7*86400000);
         } else {
             currentDate.setMonth(currentDate.getMonth() + 1);
         }
+        miniMonthDate = new Date(currentDate.getFullYear(), currentDate.getMonth(), 1);
         renderAll();
     }
 
-    function goToday() { currentDate = new Date(); renderAll(); }
+    function goToday() {
+        currentDate = new Date();
+        miniMonthDate = new Date(currentDate.getFullYear(), currentDate.getMonth(), 1);
+        renderAll();
+    }
 
     function renderNavTitle() {
         var el = document.getElementById('navTitle');
-        if (currentView === 'week') {
-            if (isMobile()) {
-                var d = currentDate;
-                el.textContent = DAY_NAMES[d.getDay() === 0 ? 6 : d.getDay() - 1] + ' ' + MONTH_NAMES[d.getMonth()] + ' ' + d.getDate();
+        if (currentView === 'day' || (currentView === 'week' && isMobile())) {
+            var d = currentDate;
+            el.textContent = DAY_NAMES[d.getDay() === 0 ? 6 : d.getDay() - 1] + ', ' + MONTH_NAMES[d.getMonth()] + ' ' + d.getDate() + ', ' + d.getFullYear();
+        } else if (currentView === 'week') {
+            var mon = getMonday(currentDate);
+            var sun = new Date(mon.getTime() + 6*86400000);
+            var wk = getISOWeek(mon);
+            if (mon.getMonth() === sun.getMonth()) {
+                el.textContent = MONTH_NAMES[mon.getMonth()] + ' ' + mon.getDate() + ' \u2013 ' + sun.getDate() + ', ' + mon.getFullYear() + ' (W' + wk + ')';
             } else {
-                var mon = getMonday(currentDate);
-                var sun = new Date(mon.getTime() + 6*86400000);
-                var wk = getISOWeek(mon);
-                if (mon.getMonth() === sun.getMonth()) {
-                    el.textContent = MONTH_NAMES[mon.getMonth()] + ' ' + mon.getDate() + ' \u2013 ' + sun.getDate() + ', ' + mon.getFullYear() + ' (W' + wk + ')';
-                } else {
-                    el.textContent = mon.toLocaleDateString('en-US',{month:'short',day:'numeric'}) + ' \u2013 ' + sun.toLocaleDateString('en-US',{month:'short',day:'numeric'}) + ', ' + mon.getFullYear() + ' (W' + wk + ')';
-                }
+                el.textContent = mon.toLocaleDateString('en-US',{month:'short',day:'numeric'}) + ' \u2013 ' + sun.toLocaleDateString('en-US',{month:'short',day:'numeric'}) + ', ' + mon.getFullYear() + ' (W' + wk + ')';
             }
+        } else if (currentView === 'agenda') {
+            el.textContent = 'Agenda \u2014 ' + MONTH_NAMES[currentDate.getMonth()] + ' ' + currentDate.getFullYear();
         } else {
             el.textContent = MONTH_NAMES[currentDate.getMonth()] + ' ' + currentDate.getFullYear() + ' (W' + getISOWeek(currentDate) + ')';
         }
@@ -501,6 +531,38 @@ function initTimeSelects() {
             el.innerHTML = '<span class="block text-xs">' + DAY_NAMES[i] + '</span>' +
                 '<span class="block text-lg' + (today ? ' bg-violet-600 rounded-full w-8 h-8 leading-8 mx-auto' : '') + '">' + d.getDate() + '</span>';
         }
+    }
+
+    function formatSecondaryHour(h, tz) {
+        if (!tz) return '';
+        try {
+            var d = new Date(currentDate.getFullYear(), currentDate.getMonth(), currentDate.getDate(), h, 0, 0);
+            return new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: tz }).format(d).slice(0, 2);
+        } catch (e) {
+            return '';
+        }
+    }
+
+    function renderTimedEventCard(item, slotH, dateStr) {
+        var evt = item.event;
+        var color = COLOR_MAP[getEventColorKey(evt)] || COLOR_MAP.violet;
+        var topOffset = Math.max(0, (item.startMin - START_HOUR * 60) / 60 * slotH);
+        var height = Math.max(slotH / 2, (item.endMin - item.startMin) / 60 * slotH);
+        var timeLabel = (evt.start_time ? formatTime(evt.start_time) : '') + (evt.end_time ? ' \u2013 ' + formatTime(evt.end_time) : '');
+        var completedClass = evt.completed ? ' completed-event' : '';
+        var recurrenceBadge = evt.recurrence && evt.recurrence !== 'none' ? recurrenceLabel(evt) : '';
+        var widthPct = 100 / item.totalCols;
+        var leftPct = item.col * widthPct;
+        var posStyle = 'top:' + topOffset + 'px;height:' + height + 'px;left:calc(' + leftPct + '% + 2px);width:calc(' + widthPct + '% - 4px);';
+
+        return '<div class="cal-event absolute rounded-lg px-2 py-1 text-xs overflow-hidden z-20 cursor-pointer select-none' + completedClass + '" ' +
+            'style="' + posStyle + 'background:' + color.bg + ';border-left:3px solid ' + color.border + ';" ' +
+            'draggable="true" data-event-id="' + evt.id + '" data-date="' + dateStr + '" ' +
+            'onclick="event.stopPropagation();window._previewEvent(\'' + evt.id + '\', event)" title="' + escHtml(evt.title + (evt.location ? ' \u2014 ' + evt.location : '')) + '">' +
+            '<div class="font-medium truncate evt-title" style="color:' + color.text + '">' + TYPE_ICONS[evt.type] + ' ' + escHtml(evt.title) + recurrenceBadge + (evt.completed ? ' ✓' : '') + '</div>' +
+            (timeLabel && height >= 36 ? '<div class="text-zinc-400 truncate">' + timeLabel + '</div>' : '') +
+            '<div class="resize-handle" data-resize-id="' + evt.id + '"></div>' +
+            '</div>';
     }
 
     function renderWeekView() {
@@ -553,7 +615,10 @@ function initTimeSelects() {
             html += '<div class="min-h-[24px]"></div>';
         }
         for (var h = START_HOUR; h < END_HOUR; h++) {
-            html += '<div class="h-[' + SLOT_HEIGHT + 'px] text-xs text-zinc-500 text-right pr-2 pt-1">' +
+            var secH = userSettings.secondary_timezone ? formatSecondaryHour(h, userSettings.secondary_timezone) : '';
+            var nightCls = (h < 6 || h >= 22) ? ' text-zinc-600' : ' text-zinc-500';
+            html += '<div class="h-[' + SLOT_HEIGHT + 'px] text-xs text-right pr-2 pt-1' + nightCls + '">' +
+                (secH ? '<span class="text-[10px] text-zinc-600 mr-1">' + secH + '</span>' : '') +
                 (h < 10 ? '0' : '') + h + ':00</div>';
         }
         html += '</div>';
@@ -622,26 +687,9 @@ html += '<div class="border-r border-zinc-800' + todayClass + '" data-drop-date=
             }
 
             var timedEvents = dayEvents.filter(function(e) { return !e.all_day && !isMultiDayEvent(e); });
-            timedEvents.forEach(function(evt) {
-                var color = COLOR_MAP[evt.color || TYPE_COLORS[evt.type]] || COLOR_MAP.violet;
-                var startH = evt.start_time ? parseInt(evt.start_time.split(':')[0]) : 0;
-                var startM = evt.start_time ? parseInt(evt.start_time.split(':')[1]) : 0;
-                var endH = evt.end_time ? parseInt(evt.end_time.split(':')[0]) : startH + 1;
-                var endM = evt.end_time ? parseInt(evt.end_time.split(':')[1]) : 0;
-
-                var topOffset = Math.max(0, (startH - START_HOUR) * SLOT_HEIGHT + (startM/60) * SLOT_HEIGHT);
-                var height = Math.max(SLOT_HEIGHT/2, ((endH - startH) * SLOT_HEIGHT + ((endM - startM)/60) * SLOT_HEIGHT));
-                var timeLabel = (evt.start_time ? formatTime(evt.start_time) : '') + (evt.end_time ? ' \u2013 ' + formatTime(evt.end_time) : '');
-                var completedClass = evt.completed ? ' completed-event' : '';
-                var recurrenceBadge = evt.recurrence && evt.recurrence !== 'none' ? recurrenceLabel(evt) : '';
-
-                html += '<div class="cal-event absolute left-1 right-1 rounded-lg px-2 py-1 text-xs overflow-hidden z-20 cursor-pointer' + completedClass + '" ' +
-                    'style="top:' + topOffset + 'px;height:' + height + 'px;background:' + color.bg + ';border-left:3px solid ' + color.border + ';" ' +
-                    'draggable="true" data-event-id="' + evt.id + '" ' +
-                    'onclick="window._editEvent(\'' + evt.id + '\')" title="' + escHtml(evt.title + (evt.location ? ' \u2014 ' + evt.location : '')) + '">' +
-                    '<div class="font-medium truncate evt-title" style="color:' + color.text + '">' + TYPE_ICONS[evt.type] + ' ' + escHtml(evt.title) + recurrenceBadge + (evt.completed ? ' ✓' : '') + '</div>' +
-                    (timeLabel ? '<div class="text-zinc-400 truncate">' + timeLabel + '</div>' : '') +
-                    '</div>';
+            var packed = window.PlannerLayout ? window.PlannerLayout.packOverlappingEvents(timedEvents) : timedEvents.map(function(e) { return { event: e, startMin: 0, endMin: 60, col: 0, totalCols: 1 }; });
+            packed.forEach(function(item) {
+                html += renderTimedEventCard(item, SLOT_HEIGHT, dateStr);
             });
 
             html += '</div>';
@@ -652,13 +700,133 @@ html += '<div class="border-r border-zinc-800' + todayClass + '" data-drop-date=
         grid.innerHTML = html;
 
         setupDragDrop();
+        setupResizeHandles();
+        setupDragToCreate(grid, SLOT_HEIGHT);
 
-        var nowHour = now.getHours();
-        if (nowHour >= START_HOUR && nowHour <= END_HOUR) {
-            grid.scrollTop = Math.max(0, (nowHour - START_HOUR - 1) * SLOT_HEIGHT);
-        } else {
-            grid.scrollTop = (8 - START_HOUR) * SLOT_HEIGHT;
+        if (!initialScrollDone) {
+            var nowHour = now.getHours();
+            grid.scrollTop = Math.max(0, ((nowHour >= 6 && nowHour <= 22 ? nowHour - 1 : 7.5) - START_HOUR) * SLOT_HEIGHT);
+            initialScrollDone = true;
         }
+    }
+
+    function renderDayView() {
+        var headerEl = document.getElementById('dayHeaderRow');
+        var grid = document.getElementById('dayGrid');
+        var d = new Date(currentDate.getFullYear(), currentDate.getMonth(), currentDate.getDate());
+        var dateStr = formatDate(d);
+        var now = new Date();
+        var today = isToday(d);
+        var dowName = DAY_NAMES[d.getDay() === 0 ? 6 : d.getDay() - 1];
+        headerEl.innerHTML = '<span class="' + (today ? 'text-emerald-400' : 'text-zinc-200') + '">' + dowName + ', ' + MONTH_NAMES[d.getMonth()] + ' ' + d.getDate() + ', ' + d.getFullYear() + '</span>';
+
+        var allDayEvents = getFilteredEvents().filter(function(e) {
+            if (isMultiDayEvent(e)) return dateStr >= e.date && dateStr <= e.end_date;
+            return e.date === dateStr && e.all_day;
+        });
+        var timedEvents = getFilteredEvents().filter(function(e) {
+            return e.date === dateStr && !e.all_day && !isMultiDayEvent(e);
+        });
+
+        var html = '';
+        if (allDayEvents.length > 0) {
+            html += '<div class="border-b border-zinc-800 px-4 py-2 flex flex-wrap gap-1.5 bg-zinc-900/40">';
+            allDayEvents.forEach(function(evt) {
+                var color = COLOR_MAP[getEventColorKey(evt)] || COLOR_MAP.violet;
+                html += '<div class="cal-event text-xs px-2.5 py-1 rounded-lg cursor-pointer' + (evt.completed ? ' completed-event' : '') + '" ' +
+                    'style="background:' + color.bg + ';color:' + color.text + ';border-left:3px solid ' + color.border + ';" ' +
+                    'onclick="window._previewEvent(\'' + evt.id + '\', event)">' +
+                    TYPE_ICONS[evt.type] + ' <span class="evt-title">' + escHtml(evt.title) + '</span>' + (evt.completed ? ' ✓' : '') + '</div>';
+            });
+            html += '</div>';
+        }
+
+        html += '<div class="flex">';
+        html += '<div class="w-16 border-r border-zinc-800 shrink-0">';
+        for (var h = START_HOUR; h < END_HOUR; h++) {
+            var secH = userSettings.secondary_timezone ? formatSecondaryHour(h, userSettings.secondary_timezone) : '';
+            html += '<div class="h-[' + SLOT_HEIGHT + 'px] text-xs text-zinc-500 text-right pr-2 pt-1">' +
+                (secH ? '<span class="text-[10px] text-zinc-600 mr-1">' + secH + '</span>' : '') +
+                (h < 10 ? '0' : '') + h + ':00</div>';
+        }
+        html += '</div>';
+
+        html += '<div class="flex-1 relative" data-drop-date="' + dateStr + '">';
+        for (var h2 = START_HOUR; h2 < END_HOUR; h2++) {
+            var isNowLine = today && now.getHours() === h2;
+            html += '<div class="h-[' + SLOT_HEIGHT + 'px] border-t border-zinc-800/50 time-slot relative cursor-pointer" data-date="' + dateStr + '" data-hour="' + h2 + '" onclick="window._addAtSlot(this)">';
+            if (isNowLine) {
+                var mins = now.getMinutes();
+                html += '<div class="absolute left-0 right-0 z-10" style="top:' + (mins/60*SLOT_HEIGHT) + 'px"><div class="h-px bg-red-500 w-full"></div><div class="w-2 h-2 rounded-full bg-red-500 absolute -left-1 -top-1"></div></div>';
+            }
+            html += '</div>';
+        }
+        var packed = window.PlannerLayout ? window.PlannerLayout.packOverlappingEvents(timedEvents) : [];
+        packed.forEach(function(item) {
+            html += renderTimedEventCard(item, SLOT_HEIGHT, dateStr);
+        });
+        html += '</div></div>';
+
+        grid.innerHTML = html;
+        setupDragDrop();
+        setupResizeHandles();
+        setupDragToCreate(grid, SLOT_HEIGHT);
+        if (!initialScrollDone) {
+            var nowH = now.getHours();
+            grid.scrollTop = Math.max(0, ((nowH >= 6 && nowH <= 22 ? nowH - 1 : 7.5) - START_HOUR) * SLOT_HEIGHT);
+            initialScrollDone = true;
+        }
+    }
+
+    function renderAgendaView() {
+        var container = document.getElementById('agendaView');
+        var startStr = formatDate(currentDate);
+        var endDt = new Date(currentDate.getTime() + 30 * 86400000);
+        var endStr = formatDate(endDt);
+        var list = getFilteredEvents().filter(function(e) {
+            var eEnd = e.end_date || e.date;
+            return eEnd >= startStr && e.date <= endStr;
+        }).sort(function(a, b) {
+            if (a.date !== b.date) return a.date.localeCompare(b.date);
+            if (a.all_day && !b.all_day) return -1;
+            if (!a.all_day && b.all_day) return 1;
+            return (a.start_time || '').localeCompare(b.start_time || '');
+        });
+
+        if (list.length === 0) {
+            container.innerHTML = '<div class="text-center text-zinc-500 py-16">No events in the next 30 days.</div>';
+            return;
+        }
+
+        var groups = {};
+        list.forEach(function(e) {
+            if (!groups[e.date]) groups[e.date] = [];
+            groups[e.date].push(e);
+        });
+
+        var html = '<div class="max-w-3xl mx-auto space-y-6">';
+        Object.keys(groups).sort().forEach(function(dateStr) {
+            var parts = dateStr.split('-');
+            var dt = new Date(parseInt(parts[0]), parseInt(parts[1]) - 1, parseInt(parts[2]));
+            var dow = DAY_NAMES[dt.getDay() === 0 ? 6 : dt.getDay() - 1];
+            var todayBadge = isToday(dt) ? ' <span class="ml-2 text-xs px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-400">Today</span>' : '';
+            html += '<div><div class="text-sm font-semibold text-zinc-300 mb-2 flex items-center">' +
+                dow + ', ' + MONTH_NAMES[dt.getMonth()] + ' ' + dt.getDate() + todayBadge + '</div><div class="space-y-1.5">';
+            groups[dateStr].forEach(function(evt) {
+                var color = COLOR_MAP[getEventColorKey(evt)] || COLOR_MAP.violet;
+                var timeLabel = evt.all_day ? 'All day' : (evt.start_time ? formatTime(evt.start_time) + (evt.end_time ? ' \u2013 ' + formatTime(evt.end_time) : '') : '');
+                html += '<div class="flex items-center gap-3 p-3 rounded-2xl bg-zinc-900 border border-zinc-800 hover:border-zinc-700 cursor-pointer transition' + (evt.completed ? ' opacity-50 line-through' : '') + '" ' +
+                    'style="border-left:4px solid ' + color.border + '" onclick="window._previewEvent(\'' + evt.id + '\', event)">' +
+                    '<div class="w-24 shrink-0 text-xs text-zinc-400">' + (timeLabel || 'Anytime') + '</div>' +
+                    '<div class="flex-1 min-w-0">' +
+                    '<div class="text-sm font-medium truncate" style="color:' + color.text + '">' + TYPE_ICONS[evt.type] + ' ' + escHtml(evt.title) + '</div>' +
+                    (evt.location ? '<div class="text-xs text-zinc-500 truncate">\ud83d\udccd ' + escHtml(evt.location) + '</div>' : '') +
+                    '</div></div>';
+            });
+            html += '</div></div>';
+        });
+        html += '</div>';
+        container.innerHTML = html;
     }
 
     function renderMobileDayView() {
@@ -701,23 +869,9 @@ html += '<div class="border-r border-zinc-800' + todayClass + '" data-drop-date=
             html += '</div>';
         }
 
-        timedEvents.forEach(function(evt) {
-            var color = COLOR_MAP[evt.color || TYPE_COLORS[evt.type]] || COLOR_MAP.violet;
-            var startH = evt.start_time ? parseInt(evt.start_time.split(':')[0]) : 0;
-            var startM = evt.start_time ? parseInt(evt.start_time.split(':')[1]) : 0;
-            var endH = evt.end_time ? parseInt(evt.end_time.split(':')[0]) : startH + 1;
-            var endM = evt.end_time ? parseInt(evt.end_time.split(':')[1]) : 0;
-            var topOffset = Math.max(0, (startH - START_HOUR) * SH + (startM/60) * SH);
-            var height = Math.max(SH/2, ((endH - startH) * SH + ((endM - startM)/60) * SH));
-            var timeLabel = (evt.start_time ? formatTime(evt.start_time) : '') + (evt.end_time ? ' \u2013 ' + formatTime(evt.end_time) : '');
-            var completedClass = evt.completed ? ' completed-event' : '';
-            html += '<div class="cal-event absolute left-1 right-1 rounded-lg px-2 py-1 text-xs overflow-hidden z-20 cursor-pointer' + completedClass + '" ' +
-                'style="top:' + topOffset + 'px;height:' + height + 'px;background:' + color.bg + ';border-left:3px solid ' + color.border + ';" ' +
-                'draggable="true" data-event-id="' + evt.id + '" ' +
-                'onclick="window._editEvent(\'' + evt.id + '\')">' +
-                '<div class="font-medium truncate evt-title" style="color:' + color.text + '">' + TYPE_ICONS[evt.type] + ' ' + escHtml(evt.title) + (evt.completed ? ' ✓' : '') + '</div>' +
-                (timeLabel ? '<div class="text-zinc-400 truncate">' + timeLabel + '</div>' : '') +
-                '</div>';
+        var packedMobile = window.PlannerLayout ? window.PlannerLayout.packOverlappingEvents(timedEvents) : [];
+        packedMobile.forEach(function(item) {
+            html += renderTimedEventCard(item, SH, dateStr);
         });
 
         html += '</div></div>';
@@ -960,10 +1114,68 @@ function renderSidebarEvent(evt, isPast) {
             '</div>';
     }
 
+    function renderSidebarCalendars() {
+        var el = document.getElementById('sidebarCalendars');
+        if (!el) return;
+        var localVis = !hiddenCalendars['local'];
+        var html = '<div class="text-[11px] font-semibold text-zinc-500 uppercase tracking-wider mb-1">Calendars</div>';
+        html += '<label class="flex items-center gap-2 text-xs text-zinc-300 cursor-pointer py-0.5">' +
+            '<input type="checkbox" class="accent-violet-500" ' + (localVis ? 'checked' : '') + ' onchange="window._toggleCalendarVis(\'local\', this.checked)">' +
+            '<span class="w-2 h-2 rounded-full bg-violet-500 shrink-0"></span><span class="truncate">My Planner</span></label>';
+        linkedCalendars.forEach(function(cal) {
+            var vis = !hiddenCalendars[cal.id];
+            var dotColor = (COLOR_MAP[cal.color || 'blue'] || COLOR_MAP.blue).border;
+            html += '<label class="flex items-center gap-2 text-xs text-zinc-300 cursor-pointer py-0.5">' +
+                '<input type="checkbox" class="accent-violet-500" ' + (vis ? 'checked' : '') + ' onchange="window._toggleCalendarVis(\'' + cal.id + '\', this.checked)">' +
+                '<span class="w-2 h-2 rounded-full shrink-0" style="background:' + dotColor + '"></span>' +
+                '<span class="truncate">' + escHtml(cal.label || 'Linked') + '</span></label>';
+        });
+        el.innerHTML = html;
+    }
+
+    function renderMiniMonth() {
+        var el = document.getElementById('miniMonth');
+        if (!el) return;
+        var y = miniMonthDate.getFullYear();
+        var m = miniMonthDate.getMonth();
+        var first = new Date(y, m, 1);
+        var startDow = (first.getDay() + 6) % 7;
+        var daysInM = new Date(y, m + 1, 0).getDate();
+        var selectedStr = formatDate(currentDate);
+        var eventDates = {};
+        getFilteredEvents().forEach(function(e) { eventDates[e.date] = true; });
+
+        var html = '<div class="flex items-center justify-between mb-2">' +
+            '<span class="text-xs font-semibold text-zinc-300">' + MONTH_NAMES[m].slice(0, 3) + ' ' + y + '</span>' +
+            '<div class="flex gap-1">' +
+            '<button onclick="window._miniMonthNav(-1)" class="px-1.5 py-0.5 text-xs text-zinc-400 hover:bg-zinc-800 rounded">\u2039</button>' +
+            '<button onclick="window._miniMonthNav(1)" class="px-1.5 py-0.5 text-xs text-zinc-400 hover:bg-zinc-800 rounded">\u203a</button>' +
+            '</div></div>';
+        html += '<div class="grid grid-cols-7 gap-0.5 text-center text-[10px] text-zinc-500 mb-1">' +
+            DAY_NAMES_SHORT.map(function(d) { return '<div>' + d + '</div>'; }).join('') + '</div>';
+        html += '<div class="grid grid-cols-7 gap-0.5 text-center text-[11px]">';
+        for (var b = 0; b < startDow; b++) html += '<div></div>';
+        for (var day = 1; day <= daysInM; day++) {
+            var ds = y + '-' + String(m + 1).padStart(2, '0') + '-' + String(day).padStart(2, '0');
+            var isSel = ds === selectedStr;
+            var isTod = isToday(new Date(y, m, day));
+            var hasDot = !!eventDates[ds];
+            var cls = isSel ? 'bg-violet-600 text-white font-semibold' : (isTod ? 'text-emerald-400 font-semibold ring-1 ring-emerald-500/50' : 'text-zinc-300 hover:bg-zinc-800');
+            html += '<button onclick="window._jumpToDate(\'' + ds + '\')" class="h-6 rounded-md relative flex items-center justify-center ' + cls + '">' +
+                day + (hasDot && !isSel ? '<span class="w-1 h-1 rounded-full bg-violet-400 absolute bottom-0.5"></span>' : '') + '</button>';
+        }
+        html += '</div>';
+        el.innerHTML = html;
+    }
+
     function renderAll() {
         renderNavTitle();
-        if (currentView === 'week') renderWeekView();
+        if (currentView === 'day') renderDayView();
+        else if (currentView === 'week') renderWeekView();
+        else if (currentView === 'agenda') renderAgendaView();
         else renderMonthView();
+        renderSidebarCalendars();
+        renderMiniMonth();
         renderSidebar();
     }
 
@@ -977,18 +1189,24 @@ function renderSidebarEvent(evt, isPast) {
         }
     }
 
-    function openAddModal(date, hour) {
+    function openAddModal(date, hour, startMin, endHour, endMin) {
         document.getElementById('modalTitle').textContent = 'Add Event';
         document.getElementById('eventId').value = '';
         document.getElementById('eventTitle').value = '';
         document.getElementById('eventDate').value = date || formatDate(new Date());
         document.getElementById('eventEndDate').value = '';
         document.getElementById('eventType').value = 'task';
-        document.getElementById('eventStart').value = hour !== undefined ? String(hour).padStart(2,'0') + ':00' : '09:00';
-        document.getElementById('eventEnd').value = hour !== undefined ? String(Math.min(hour+1,23)).padStart(2,'0') + ':00' : '10:00';
+        var sh = hour !== undefined ? hour : 9;
+        var sm = startMin !== undefined ? startMin : 0;
+        var eh = endHour !== undefined ? endHour : Math.min(sh + 1, 23);
+        var em = endMin !== undefined ? endMin : sm;
+        document.getElementById('eventStart').value = String(sh).padStart(2,'0') + ':' + String(sm).padStart(2,'0');
+        document.getElementById('eventEnd').value = String(eh).padStart(2,'0') + ':' + String(em).padStart(2,'0');
         syncHiddenToSelects();
         document.getElementById('eventLocation').value = '';
         document.getElementById('eventDesc').value = '';
+        document.getElementById('eventReminder').value = '';
+        document.getElementById('eventAttendees').value = '';
         document.getElementById('eventAllDay').checked = false;
         document.getElementById('timeFields').style.display = '';
         document.getElementById('eventRecurrence').value = 'none';
@@ -1020,6 +1238,9 @@ function renderSidebarEvent(evt, isPast) {
         syncHiddenToSelects();
         document.getElementById('eventLocation').value = evt.location || '';
         document.getElementById('eventDesc').value = evt.description || '';
+        document.getElementById('eventReminder').value = (evt.reminder_minutes !== undefined && evt.reminder_minutes !== null) ? String(evt.reminder_minutes) : '';
+        var attList = Array.isArray(evt.attendees) ? evt.attendees.map(function(a) { return typeof a === 'string' ? a : (a.email || ''); }).filter(Boolean) : [];
+        document.getElementById('eventAttendees').value = attList.join(', ');
         document.getElementById('eventAllDay').checked = !!evt.all_day;
         toggleAllDayDisplay(!!evt.all_day);
         var recVal = evt.recurrence || 'none';
@@ -1086,6 +1307,25 @@ function renderSidebarEvent(evt, isPast) {
         });
     }
 
+    var pendingScopeCallback = null;
+    function askRecurrenceScope(title, cb) {
+        document.getElementById('scopeModalTitle').textContent = title;
+        pendingScopeCallback = cb;
+        document.getElementById('recurrenceScopeModal').classList.remove('hidden');
+    }
+    function closeScopeModal() {
+        pendingScopeCallback = null;
+        document.getElementById('recurrenceScopeModal').classList.add('hidden');
+    }
+    ['Single', 'Following', 'All'].forEach(function(kind) {
+        var btn = document.getElementById('scope' + kind + 'Btn');
+        if (btn) btn.addEventListener('click', function() {
+            var cb = pendingScopeCallback;
+            closeScopeModal();
+            if (cb) cb(kind.toLowerCase());
+        });
+    });
+
     async function saveEvent() {
         var id = document.getElementById('eventId').value;
         var titleVal = document.getElementById('eventTitle').value.trim();
@@ -1095,6 +1335,9 @@ function renderSidebarEvent(evt, isPast) {
         var recurrenceInterval = parseInt(document.getElementById('eventRecurrenceInterval').value) || 1;
         var recurrenceByday = selectedBydays.length > 0 ? selectedBydays.join(',') : null;
         var recurrenceEnd = document.getElementById('eventRecurrenceEnd').value || null;
+        var remRaw = document.getElementById('eventReminder').value;
+        var attRaw = document.getElementById('eventAttendees').value.trim();
+        var attendees = attRaw ? attRaw.split(',').map(function(s) { return s.trim(); }).filter(Boolean).map(function(email) { return { email: email }; }) : [];
 
         var evt = {
             title: parsed.title || titleVal,
@@ -1105,6 +1348,8 @@ function renderSidebarEvent(evt, isPast) {
             end_time: isAllDay ? '' : (document.getElementById('eventEnd').value || parsed.end_time || ''),
             location: document.getElementById('eventLocation').value.trim(),
             description: document.getElementById('eventDesc').value.trim(),
+            reminder_minutes: remRaw === '' ? null : parseInt(remRaw, 10),
+            attendees: attendees,
             color: selectedColor,
             all_day: isAllDay,
             completed: false,
@@ -1126,15 +1371,35 @@ function renderSidebarEvent(evt, isPast) {
                 evt.id = existing.id;
                 evt.created_at = existing.created_at;
             }
+            var isRec = existing && existing.recurrence && existing.recurrence !== 'none';
+            if (isRec && existing.occurrence_date) {
+                closeModal();
+                askRecurrenceScope('Edit recurring event', async function(scope) {
+                    var res = await makeApiCall('update', { id: id, event: evt, scope: scope, occurrence_date: existing.occurrence_date });
+                    if (res.status === 'success') {
+                        await loadEvents();
+                        renderAll();
+                        showToast('Event updated');
+                    }
+                });
+                return;
+            }
+            var prevSnapshot = existing ? Object.assign({}, existing) : null;
             var result = await makeApiCall('update', { id: id, event: evt });
             if (result.status === 'success') {
-                var idx = events.findIndex(function(e) { return e.id === id; });
-                if (idx !== -1) events[idx] = evt;
+                await loadEvents();
+                if (prevSnapshot) {
+                    showToast('Event updated', async function() {
+                        await makeApiCall('update', { id: id, event: prevSnapshot });
+                        await loadEvents();
+                        renderAll();
+                    });
+                }
             }
         } else {
             var result2 = await makeApiCall('add', { event: evt });
             if (result2.status === 'success' && result2.event) {
-                events.push(result2.event);
+                await loadEvents();
             }
         }
 
@@ -1147,6 +1412,17 @@ function renderSidebarEvent(evt, isPast) {
         if (!id) return;
         var evt = events.find(function(e) { return e.id === id; });
         if (!evt) return;
+
+        if (evt.recurrence && evt.recurrence !== 'none' && evt.occurrence_date) {
+            closeModal();
+            askRecurrenceScope('Delete recurring event', async function(scope) {
+                await makeApiCall('delete', { id: id, scope: scope, occurrence_date: evt.occurrence_date });
+                await loadEvents();
+                renderAll();
+                showToast('Event deleted');
+            });
+            return;
+        }
 
         var deletedEvent = Object.assign({}, evt);
         await makeApiCall('delete', { id: id });
@@ -1222,14 +1498,97 @@ function renderSidebarEvent(evt, isPast) {
                 if (evt && evt.date !== newDate) {
                     var oldDate = evt.date;
                     evt.date = newDate;
-                    makeApiCall('update', { id: eventId, event: evt });
+                    var isRec = evt.recurrence && evt.recurrence !== 'none' && evt.occurrence_date;
+                    makeApiCall('update', { id: eventId, event: evt, scope: isRec ? 'single' : 'all', occurrence_date: evt.occurrence_date });
                     showToast('Moved to ' + newDate, function() {
                         evt.date = oldDate;
-                        makeApiCall('update', { id: eventId, event: evt });
+                        makeApiCall('update', { id: eventId, event: evt, scope: isRec ? 'single' : 'all', occurrence_date: evt.occurrence_date });
                         renderAll();
                     });
                     renderAll();
                 }
+            });
+        });
+    }
+
+    function setupResizeHandles() {
+        document.querySelectorAll('.resize-handle').forEach(function(handle) {
+            handle.addEventListener('mousedown', function(e) {
+                e.stopPropagation();
+                e.preventDefault();
+                var card = handle.closest('[data-event-id]');
+                if (!card) return;
+                var evtId = handle.dataset.resizeId;
+                var evt = events.find(function(ev) { return ev.id === evtId; });
+                if (!evt) return;
+                var startY = e.clientY;
+                var origHeight = card.offsetHeight;
+                var slotH = isMobile() ? MOBILE_SLOT_HEIGHT : SLOT_HEIGHT;
+
+                function onMove(ev) {
+                    var newH = Math.max(slotH / 4, origHeight + (ev.clientY - startY));
+                    card.style.height = newH + 'px';
+                }
+                async function onUp(ev) {
+                    document.removeEventListener('mousemove', onMove);
+                    document.removeEventListener('mouseup', onUp);
+                    var deltaMins = Math.round(((ev.clientY - startY) / slotH) * 60 / 15) * 15;
+                    if (deltaMins === 0) { renderAll(); return; }
+                    var startMins = window.PlannerLayout ? window.PlannerLayout.timeToMinutes(evt.start_time || '09:00') : 540;
+                    var oldEnd = evt.end_time || (String(Math.min(23, Math.floor(startMins / 60) + 1)).padStart(2, '0') + ':' + String(startMins % 60).padStart(2, '0'));
+                    var oldEndMins = window.PlannerLayout ? window.PlannerLayout.timeToMinutes(oldEnd) : startMins + 60;
+                    var newEndMins = Math.max(startMins + 15, Math.min(23 * 60 + 55, oldEndMins + deltaMins));
+                    var newEnd = String(Math.floor(newEndMins / 60)).padStart(2, '0') + ':' + String(newEndMins % 60).padStart(2, '0');
+                    evt.end_time = newEnd;
+                    var isRec = evt.recurrence && evt.recurrence !== 'none' && evt.occurrence_date;
+                    await makeApiCall('update', { id: evtId, event: evt, scope: isRec ? 'single' : 'all', occurrence_date: evt.occurrence_date });
+                    renderAll();
+                    showToast('Resized to ' + newEnd, async function() {
+                        evt.end_time = oldEnd;
+                        await makeApiCall('update', { id: evtId, event: evt, scope: isRec ? 'single' : 'all', occurrence_date: evt.occurrence_date });
+                        renderAll();
+                    });
+                }
+                document.addEventListener('mousemove', onMove);
+                document.addEventListener('mouseup', onUp);
+            });
+        });
+    }
+
+    function setupDragToCreate(grid, slotH) {
+        if (isMobile()) return;
+        grid.querySelectorAll('.relative[data-drop-date]').forEach(function(col) {
+            col.addEventListener('mousedown', function(e) {
+                if (e.button !== 0 || e.target.closest('[data-event-id]')) return;
+                var rect = col.getBoundingClientRect();
+                var startY = e.clientY - rect.top;
+                var startMins = Math.max(0, Math.min(23 * 60 + 45, Math.floor((startY / slotH) * 60 / 15) * 15));
+                var moved = false;
+                var ghost = document.createElement('div');
+                ghost.className = 'absolute left-1 right-1 rounded-lg bg-violet-500/30 border border-violet-400 z-30 pointer-events-none';
+                ghost.style.top = (startMins / 60 * slotH) + 'px';
+                ghost.style.height = (slotH / 2) + 'px';
+
+                function onMove(ev) {
+                    var curY = ev.clientY - rect.top;
+                    if (Math.abs(curY - startY) > 8) {
+                        moved = true;
+                        if (!ghost.parentNode) col.appendChild(ghost);
+                        var curMins = Math.max(startMins + 15, Math.min(24 * 60, Math.ceil((curY / slotH) * 60 / 15) * 15));
+                        ghost.style.height = ((curMins - startMins) / 60 * slotH) + 'px';
+                    }
+                }
+                function onUp(ev) {
+                    document.removeEventListener('mousemove', onMove);
+                    document.removeEventListener('mouseup', onUp);
+                    if (ghost.parentNode) ghost.parentNode.removeChild(ghost);
+                    if (!moved) return;
+                    var curY = ev.clientY - rect.top;
+                    var endMins = Math.max(startMins + 15, Math.min(23 * 60 + 45, Math.ceil((curY / slotH) * 60 / 15) * 15));
+                    openAddModal(col.dataset.dropDate, Math.floor(startMins / 60), startMins % 60, Math.floor(endMins / 60), endMins % 60);
+                }
+                document.addEventListener('mousemove', onMove);
+                document.addEventListener('mouseup', onUp);
             });
         });
     }
@@ -1465,6 +1824,8 @@ function renderSidebarEvent(evt, isPast) {
         var LOOKAHEAD_MS = 7 * 24 * 60 * 60 * 1000;
         var upcoming = events.filter(function(e) {
             if (e.all_day || !e.start_time || e.completed) return false;
+            var remMins = (e.reminder_minutes !== undefined && e.reminder_minutes !== null) ? parseInt(e.reminder_minutes, 10) : (userSettings.default_reminder_minutes !== undefined ? parseInt(userSettings.default_reminder_minutes, 10) : REMINDER_MINUTES);
+            if (remMins < 0) return false;
             var h = parseInt(e.start_time.split(':')[0]);
             var m = parseInt(e.start_time.split(':')[1]);
             var parts = e.date.split('-');
@@ -1473,11 +1834,12 @@ function renderSidebarEvent(evt, isPast) {
             return diff > 0 && diff < LOOKAHEAD_MS;
         });
         upcoming.forEach(function(evt) {
+            var remMins = (evt.reminder_minutes !== undefined && evt.reminder_minutes !== null) ? parseInt(evt.reminder_minutes, 10) : (userSettings.default_reminder_minutes !== undefined ? parseInt(userSettings.default_reminder_minutes, 10) : REMINDER_MINUTES);
             var h = parseInt(evt.start_time.split(':')[0]);
             var m = parseInt(evt.start_time.split(':')[1]);
             var parts = evt.date.split('-');
             var evtTime = new Date(parseInt(parts[0]), parseInt(parts[1]) - 1, parseInt(parts[2]), h, m);
-            var reminderTime = evtTime.getTime() - REMINDER_MS;
+            var reminderTime = evtTime.getTime() - (remMins * 60 * 1000);
             var delay = reminderTime - now.getTime();
             if (delay > 0) {
                 var timer = setTimeout(function() {
@@ -1552,14 +1914,196 @@ function renderSidebarEvent(evt, isPast) {
     window._toggleComplete = async function(id) {
         var evt = events.find(function(e) { return e.id === id; });
         if (!evt) return;
-        var baseId = id.indexOf('_') !== -1 ? id.substring(0, id.lastIndexOf('_')) : id;
-        if (evt.recurrence_parent) baseId = evt.recurrence_parent;
-        var result = await makeApiCall('toggle_complete', { id: baseId });
+        var baseId = evt.recurrence_parent || id;
+        var result = await makeApiCall('toggle_complete', { id: baseId, occurrence_date: evt.occurrence_date || evt.date });
         if (result.status === 'success') {
             evt.completed = result.completed;
             renderAll();
         }
     };
+
+    window._toggleCalendarVis = async function(calKey, visible) {
+        if (visible) delete hiddenCalendars[calKey];
+        else hiddenCalendars[calKey] = true;
+        renderAll();
+        if (!window.isDemo) {
+            if (calKey === 'local') {
+                userSettings.local_calendar_visible = visible;
+                await makeApiCall('update_settings', { settings: { local_calendar_visible: visible } });
+            } else {
+                await makeApiCall('update_calendar', { id: calKey, visible: visible });
+            }
+        }
+    };
+
+    window._miniMonthNav = function(delta) {
+        miniMonthDate = new Date(miniMonthDate.getFullYear(), miniMonthDate.getMonth() + delta, 1);
+        renderMiniMonth();
+    };
+
+    window._jumpToDate = function(dateStr) {
+        var parts = dateStr.split('-');
+        currentDate = new Date(parseInt(parts[0]), parseInt(parts[1]) - 1, parseInt(parts[2]));
+        miniMonthDate = new Date(currentDate.getFullYear(), currentDate.getMonth(), 1);
+        renderAll();
+    };
+
+    function closeEventPopover() {
+        var pop = document.getElementById('eventPopover');
+        if (pop) pop.classList.add('hidden');
+    }
+
+    window._previewEvent = function(id, mouseEvt) {
+        var evt = events.find(function(e) { return e.id === id; });
+        if (!evt) return;
+        var pop = document.getElementById('eventPopover');
+        var color = COLOR_MAP[getEventColorKey(evt)] || COLOR_MAP.violet;
+        var timeLabel = evt.all_day ? 'All day' : ((evt.start_time ? formatTime(evt.start_time) : '') + (evt.end_time ? ' \u2013 ' + formatTime(evt.end_time) : ''));
+        var meetUrl = window.PlannerLayout ? window.PlannerLayout.extractMeetingUrl(evt.location, evt.description) : null;
+        var attendees = Array.isArray(evt.attendees) ? evt.attendees : [];
+
+        var html = '<div class="flex items-start justify-between gap-2 mb-2">' +
+            '<div class="flex items-center gap-2 min-w-0">' +
+            '<span class="w-3 h-3 rounded-full shrink-0" style="background:' + color.border + '"></span>' +
+            '<h4 class="font-semibold text-base truncate" style="color:' + color.text + '">' + escHtml(evt.title) + '</h4></div>' +
+            '<button onclick="closeEventPopover()" class="text-zinc-500 hover:text-zinc-200 text-sm px-1">\u2715</button></div>';
+        html += '<div class="text-xs text-zinc-400 mb-2">' + evt.date + (evt.end_date ? ' \u2013 ' + evt.end_date : '') + (timeLabel ? ' \u00b7 ' + timeLabel : '') +
+            (evt.recurrence && evt.recurrence !== 'none' ? ' \u00b7 \u21bb ' + escHtml(evt.recurrence) : '') + '</div>';
+        if (meetUrl) {
+            html += '<a href="' + escHtml(meetUrl) + '" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1.5 px-3 py-1.5 mb-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium transition">Join Meeting \u2197</a>';
+        }
+        if (evt.location) {
+            html += '<div class="text-xs text-zinc-300 mb-2 flex items-center justify-between gap-2"><span class="truncate">\ud83d\udccd ' + escHtml(evt.location) + '</span>' +
+                '<button onclick="window._openMap(\'' + evt.id + '\')" class="text-violet-400 hover:text-violet-300 shrink-0">Map</button></div>';
+        }
+        if (evt.description) {
+            html += '<div class="text-xs text-zinc-400 mb-2 max-h-24 overflow-y-auto whitespace-pre-wrap">' + escHtml(evt.description) + '</div>';
+        }
+        if (attendees.length > 0) {
+            html += '<div class="flex flex-wrap gap-1 mb-2">' + attendees.map(function(a) {
+                var label = typeof a === 'string' ? a : (a.name || a.email || '');
+                return '<span class="text-[11px] px-2 py-0.5 rounded-full bg-zinc-800 text-zinc-300">' + escHtml(label) + '</span>';
+            }).join('') + '</div>';
+        }
+        html += '<div class="flex items-center gap-2 pt-2 border-t border-zinc-800">' +
+            '<button onclick="window._toggleComplete(\'' + evt.id + '\');closeEventPopover()" class="flex-1 py-1.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-xs font-medium transition">' + (evt.completed ? 'Reopen' : 'Complete') + '</button>' +
+            '<button onclick="closeEventPopover();window._editEvent(\'' + evt.id + '\')" class="flex-1 py-1.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-xs font-medium transition">Edit</button>' +
+            '<button onclick="closeEventPopover();window._quickDelete(\'' + evt.id + '\')" class="py-1.5 px-3 rounded-xl border border-red-800 text-red-400 hover:bg-red-900/30 text-xs transition">Delete</button>' +
+            '</div>';
+
+        pop.innerHTML = html;
+        pop.classList.remove('hidden');
+
+        if (mouseEvt && !isMobile()) {
+            var left = Math.min(window.innerWidth - 336, Math.max(12, mouseEvt.clientX + 10));
+            var top = Math.min(window.innerHeight - pop.offsetHeight - 12, Math.max(12, mouseEvt.clientY + 10));
+            pop.style.left = left + 'px';
+            pop.style.top = top + 'px';
+            pop.style.transform = '';
+        } else {
+            pop.style.left = '50%';
+            pop.style.top = '50%';
+            pop.style.transform = 'translate(-50%, -50%)';
+        }
+    };
+
+    async function openSettingsModal() {
+        document.getElementById('settingSecondaryTz').value = userSettings.secondary_timezone || '';
+        document.getElementById('settingDefaultReminder').value = userSettings.default_reminder_minutes !== undefined ? String(userSettings.default_reminder_minutes) : '15';
+        document.getElementById('settingGotifyEnabled').checked = !!userSettings.gotify_enabled;
+        document.getElementById('settingGotifyUrl').value = userSettings.gotify_url || '';
+        document.getElementById('settingGotifyToken').value = userSettings.gotify_token || '';
+        document.getElementById('settingsModal').classList.remove('hidden');
+        if (!window.isDemo) {
+            var res = await makeApiCall('get_feed_token', {});
+            if (res.status === 'success' && res.token) {
+                var baseUrl = window.location.origin + window.location.pathname.replace(/\/[^/]*$/, '/') + 'api.php?action=feed&token=' + res.token;
+                document.getElementById('settingFeedUrl').value = baseUrl;
+            }
+        } else {
+            document.getElementById('settingFeedUrl').value = 'Available when logged in';
+        }
+    }
+    function closeSettingsModal() { document.getElementById('settingsModal').classList.add('hidden'); }
+    function copyFeedUrl() {
+        var inp = document.getElementById('settingFeedUrl');
+        inp.select();
+        navigator.clipboard && navigator.clipboard.writeText(inp.value);
+        showToast('Feed URL copied');
+    }
+    async function rotateFeedToken() {
+        if (window.isDemo) return;
+        var res = await makeApiCall('rotate_feed_token', {});
+        if (res.status === 'success' && res.token) {
+            document.getElementById('settingFeedUrl').value = window.location.origin + window.location.pathname.replace(/\/[^/]*$/, '/') + 'api.php?action=feed&token=' + res.token;
+            showToast('Feed token rotated');
+        }
+    }
+    async function saveSettings() {
+        var payload = {
+            secondary_timezone: document.getElementById('settingSecondaryTz').value,
+            default_reminder_minutes: parseInt(document.getElementById('settingDefaultReminder').value, 10),
+            gotify_enabled: document.getElementById('settingGotifyEnabled').checked,
+            gotify_url: document.getElementById('settingGotifyUrl').value.trim(),
+            gotify_token: document.getElementById('settingGotifyToken').value.trim()
+        };
+        if (!window.isDemo) {
+            var res = await makeApiCall('update_settings', { settings: payload });
+            if (res.status === 'success') userSettings = res.settings || payload;
+        } else {
+            userSettings = Object.assign({}, userSettings, payload);
+        }
+        closeSettingsModal();
+        renderAll();
+        scheduleReminders();
+        showToast('Settings saved');
+    }
+
+    function openCommandPalette() {
+        var modal = document.getElementById('commandPaletteModal');
+        modal.classList.remove('hidden');
+        var inp = document.getElementById('commandPaletteInput');
+        inp.value = '';
+        renderCommandPalette();
+        setTimeout(function() { inp.focus(); }, 50);
+    }
+    function closeCommandPalette() { document.getElementById('commandPaletteModal').classList.add('hidden'); }
+    function renderCommandPalette() {
+        var q = (document.getElementById('commandPaletteInput').value || '').toLowerCase().trim();
+        var listEl = document.getElementById('commandPaletteList');
+        var actions = [
+            { label: '+ New Event', run: function() { closeCommandPalette(); openAddModal(); } },
+            { label: 'Go to Today', run: function() { closeCommandPalette(); goToday(); } },
+            { label: 'Switch to Day View', run: function() { closeCommandPalette(); setView('day'); } },
+            { label: 'Switch to Week View', run: function() { closeCommandPalette(); setView('week'); } },
+            { label: 'Switch to Month View', run: function() { closeCommandPalette(); setView('month'); } },
+            { label: 'Switch to Agenda View', run: function() { closeCommandPalette(); setView('agenda'); } },
+            { label: 'Open Settings & Feeds', run: function() { closeCommandPalette(); openSettingsModal(); } },
+            { label: 'Import / Link Calendar', run: function() { closeCommandPalette(); openImportModal(); } }
+        ];
+        var matchedActions = actions.filter(function(a) { return !q || a.label.toLowerCase().indexOf(q) !== -1; });
+        var matchedEvents = q ? events.filter(function(e) {
+            return (e.title || '').toLowerCase().indexOf(q) !== -1 || (e.location || '').toLowerCase().indexOf(q) !== -1;
+        }).slice(0, 8) : [];
+
+        window._cmdPaletteItems = [];
+        var html = '';
+        matchedActions.forEach(function(a) {
+            var idx = window._cmdPaletteItems.push(a.run) - 1;
+            html += '<button onclick="window._cmdPaletteItems[' + idx + ']()" class="w-full text-left px-3 py-2 rounded-xl hover:bg-zinc-800 text-sm text-zinc-200 transition">' + escHtml(a.label) + '</button>';
+        });
+        matchedEvents.forEach(function(e) {
+            var idx = window._cmdPaletteItems.push(function() {
+                closeCommandPalette();
+                window._jumpToDate(e.date);
+                window._editEvent(e.id);
+            }) - 1;
+            html += '<button onclick="window._cmdPaletteItems[' + idx + ']()" class="w-full text-left px-3 py-2 rounded-xl hover:bg-zinc-800 text-sm text-zinc-300 flex justify-between transition">' +
+                '<span class="truncate">' + TYPE_ICONS[e.type] + ' ' + escHtml(e.title) + '</span>' +
+                '<span class="text-xs text-zinc-500 ml-2 shrink-0">' + e.date + '</span></button>';
+        });
+        listEl.innerHTML = html || '<div class="text-xs text-zinc-500 p-4 text-center">No matches</div>';
+    }
 
     // Opening a map from an event card. The id is looked up here rather than
     // interpolating the address into an inline handler, where escaping is not
@@ -1611,36 +2155,66 @@ function renderSidebarEvent(evt, isPast) {
     window.manageSelectAll = manageSelectAll;
     window.manageSelectNone = manageSelectNone;
     window.manageFilter = manageFilter;
+    window.closeEventPopover = closeEventPopover;
+    window.closeScopeModal = closeScopeModal;
+    window.openSettingsModal = openSettingsModal;
+    window.closeSettingsModal = closeSettingsModal;
+    window.saveSettings = saveSettings;
+    window.copyFeedUrl = copyFeedUrl;
+    window.rotateFeedToken = rotateFeedToken;
+    window.openCommandPalette = openCommandPalette;
+    window.closeCommandPalette = closeCommandPalette;
+    window.renderCommandPalette = renderCommandPalette;
     window.manageDeleteSelected = manageDeleteSelected;
     window.manageToggleCheck = manageToggleCheck;
 
+    document.addEventListener('click', function(e) {
+        var pop = document.getElementById('eventPopover');
+        if (pop && !pop.classList.contains('hidden') && !pop.contains(e.target) && !e.target.closest('[data-event-id]')) {
+            closeEventPopover();
+        }
+    });
+
     document.addEventListener('keydown', function(e) {
+        if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+            e.preventDefault();
+            openCommandPalette();
+            return;
+        }
         if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'SELECT') {
-            if (e.key === 'Escape') closeModal();
+            if (e.key === 'Escape') { closeModal(); closeCommandPalette(); closeSettingsModal(); }
             return;
         }
 
         var eventModal = document.getElementById('eventModal');
         var importModal = document.getElementById('importModal');
         var kbModal = document.getElementById('keyboardHelpModal');
+        var settingsModal = document.getElementById('settingsModal');
+        var cmdModal = document.getElementById('commandPaletteModal');
 
         if (e.key === 'Escape') {
-            if (!eventModal.classList.contains('hidden')) closeModal();
+            closeEventPopover();
+            closeScopeModal();
+            if (!cmdModal.classList.contains('hidden')) closeCommandPalette();
+            else if (!settingsModal.classList.contains('hidden')) closeSettingsModal();
+            else if (!eventModal.classList.contains('hidden')) closeModal();
             else if (!importModal.classList.contains('hidden')) closeImportModal();
             else if (!kbModal.classList.contains('hidden')) closeKeyboardHelp();
             else if (!document.getElementById('manageModal').classList.contains('hidden')) closeManageModal();
             return;
         }
 
-        if (!eventModal.classList.contains('hidden') || !importModal.classList.contains('hidden') || !kbModal.classList.contains('hidden') || !document.getElementById('manageModal').classList.contains('hidden')) return;
+        if (!eventModal.classList.contains('hidden') || !importModal.classList.contains('hidden') || !kbModal.classList.contains('hidden') || !document.getElementById('manageModal').classList.contains('hidden') || !settingsModal.classList.contains('hidden') || !cmdModal.classList.contains('hidden')) return;
 
         switch(e.key) {
             case 'n': case 'N': openAddModal(); e.preventDefault(); break;
             case 't': case 'T': goToday(); e.preventDefault(); break;
             case 'ArrowLeft': navPrev(); e.preventDefault(); break;
             case 'ArrowRight': navNext(); e.preventDefault(); break;
+            case 'd': case 'D': setView('day'); e.preventDefault(); break;
             case 'w': case 'W': setView('week'); e.preventDefault(); break;
             case 'm': case 'M': setView('month'); e.preventDefault(); break;
+            case 'a': case 'A': setView('agenda'); e.preventDefault(); break;
             case '/': document.getElementById('searchInput').focus(); e.preventDefault(); break;
         }
     });

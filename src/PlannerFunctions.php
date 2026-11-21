@@ -1,5 +1,63 @@
 <?php
 
+/**
+ * Atomically read-modify-write a JSON data file under an exclusive advisory lock.
+ */
+function withLockedData($file, callable $fn) {
+    $lockFile = $file . '.lock';
+    $fp = fopen($lockFile, 'c');
+    if (!$fp || !flock($fp, LOCK_EX)) {
+        if ($fp) fclose($fp);
+        return ['ok' => false, 'message' => 'Could not acquire data lock'];
+    }
+    try {
+        $data = ['events' => []];
+        if (file_exists($file)) {
+            $decoded = json_decode((string)file_get_contents($file), true);
+            if (is_array($decoded)) $data = $decoded;
+        }
+        $result = $fn($data);
+        if (!empty($result['save'])) {
+            $toWrite = $result['data'] ?? $data;
+            $tmp = $file . '.' . bin2hex(random_bytes(8)) . '.tmp';
+            if (file_put_contents($tmp, json_encode($toWrite, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE)) === false) {
+                @unlink($tmp);
+                return ['ok' => false, 'message' => 'Failed to save'];
+            }
+            if (!rename($tmp, $file)) {
+                @unlink($tmp);
+                return ['ok' => false, 'message' => 'Failed to save'];
+            }
+        }
+        return ['ok' => true, 'result' => $result['response'] ?? null, 'data' => $result['data'] ?? $data];
+    } finally {
+        flock($fp, LOCK_UN);
+        fclose($fp);
+    }
+}
+
+/**
+ * Resolve a possibly occurrence-suffixed event ID (evt_xxx_YYYYMMDD) to its base ID.
+ */
+function resolveBaseEventId($id) {
+    $id = (string)$id;
+    if (preg_match('/^(evt_.+)_\d{8}$/', $id, $m)) {
+        return $m[1];
+    }
+    return $id;
+}
+
+/**
+ * Extract a video conferencing URL (Zoom, Google Meet, Teams, Jitsi, Webex) from text.
+ */
+function extractMeetingUrl($location = '', $description = '') {
+    $haystack = (string)$location . "\n" . (string)$description;
+    if (preg_match('#https?://(?:[a-z0-9-]+\.)?(?:zoom\.us/(?:j|my)/[^\s<>"\']+|meet\.google\.com/[a-z]{3}-[a-z]{4}-[a-z]{3}[^\s<>"\']*|teams\.microsoft\.com/l/meetup-join/[^\s<>"\']+|meet\.jit\.si/[^\s<>"\']+|webex\.com/[^\s<>"\']+)#i', $haystack, $m)) {
+        return rtrim($m[0], '.,;)');
+    }
+    return null;
+}
+
 function expandRecurrence($events) {
     $DAY_MAP = ['SU'=>0,'MO'=>1,'TU'=>2,'WE'=>3,'TH'=>4,'FR'=>5,'SA'=>6];
     $expanded = [];
@@ -16,41 +74,119 @@ function expandRecurrence($events) {
         $start = new DateTime($evt['date']);
         $until = isset($evt['recurrence_end']) && $evt['recurrence_end'] ? new DateTime($evt['recurrence_end']) : clone $limit;
         if ($until > $limit) $until = clone $limit;
+        $maxCount = isset($evt['recurrence_count']) && intval($evt['recurrence_count']) > 0 ? intval($evt['recurrence_count']) : null;
+        $exdates = array_flip($evt['exdates'] ?? []);
+        $overrides = $evt['overrides'] ?? [];
+        $completedDates = array_flip($evt['completed_dates'] ?? []);
+
         $interval = ['daily' => 'P1D', 'weekly' => 'P1W', 'monthly' => 'P1M', 'yearly' => 'P1Y'][$evt['recurrence']] ?? 'P1W';
         $intervalN = isset($evt['recurrence_interval']) && intval($evt['recurrence_interval']) > 1 ? intval($evt['recurrence_interval']) : 1;
         $byday = isset($evt['recurrence_byday']) && !empty($evt['recurrence_byday']) ? explode(',', $evt['recurrence_byday']) : [];
-        $bydayNums = array_map(function($d) use ($DAY_MAP) { return $DAY_MAP[strtoupper($d)] ?? null; }, $byday);
+        $bydayNums = array_map(function($d) use ($DAY_MAP) {
+            $clean = preg_replace('/^-?\d+/', '', strtoupper(trim($d)));
+            return $DAY_MAP[$clean] ?? null;
+        }, $byday);
         $bydayNums = array_filter($bydayNums, function($d) { return $d !== null; });
+        $bysetpos = isset($evt['recurrence_bysetpos']) && $evt['recurrence_bysetpos'] !== '' && $evt['recurrence_bysetpos'] !== null
+            ? intval($evt['recurrence_bysetpos']) : null;
+        $bymonthday = isset($evt['recurrence_bymonthday']) && intval($evt['recurrence_bymonthday']) > 0
+            ? intval($evt['recurrence_bymonthday']) : null;
 
         $di = new DateInterval($interval);
         if ($intervalN > 1) $di = new DateInterval(str_replace('P1', 'P' . $intervalN, $interval));
 
-        $period = new DatePeriod($start, $di, $until);
+        // Monthly with BYDAY + BYSETPOS (e.g. last Friday of the month)
+        if ($evt['recurrence'] === 'monthly' && !empty($bydayNums) && $bysetpos !== null) {
+            $cursor = new DateTime($start->format('Y-m-01'));
+            $idx = 0;
+            $emitted = 0;
+            while ($cursor <= $until) {
+                $year = (int)$cursor->format('Y');
+                $month = (int)$cursor->format('m');
+                $daysInMonth = (int)$cursor->format('t');
+                $matches = [];
+                for ($day = 1; $day <= $daysInMonth; $day++) {
+                    $cand = new DateTime(sprintf('%04d-%02d-%02d', $year, $month, $day));
+                    if (in_array((int)$cand->format('w'), $bydayNums, true)) {
+                        $matches[] = $cand;
+                    }
+                }
+                if (!empty($matches)) {
+                    $posIdx = $bysetpos > 0 ? $bysetpos - 1 : count($matches) + $bysetpos;
+                    if (isset($matches[$posIdx])) {
+                        $d = $matches[$posIdx];
+                        if ($d >= $start && $d <= $until) {
+                            $dateStr = $d->format('Y-m-d');
+                            if (!isset($exdates[$dateStr])) {
+                                $emitted++;
+                                if ($maxCount !== null && $emitted > $maxCount) break;
+                                if ($d >= $pastLimit) {
+                                    $occ = buildOccurrence($evt, $dateStr, $idx, $overrides, $completedDates);
+                                    $expanded[] = $occ;
+                                }
+                                $idx++;
+                            }
+                        }
+                    }
+                }
+                $cursor->modify('+' . $intervalN . ' months');
+            }
+            continue;
+        }
+
+        // DatePeriod excludes the end date by default, so include $until by adding 1 second.
+        $periodEnd = clone $until;
+        $periodEnd->modify('+1 second');
+        $period = new DatePeriod($start, $di, $periodEnd);
         $idx = 0;
+        $emitted = 0;
         foreach ($period as $d) {
             if (!empty($bydayNums)) {
-                if (!in_array((int)$d->format('w'), $bydayNums)) continue;
+                if (!in_array((int)$d->format('w'), $bydayNums, true)) continue;
             }
-            if ($d < $pastLimit) { $idx++; continue; }
+            if ($bymonthday !== null && (int)$d->format('j') !== $bymonthday) continue;
             if ($d > $until) break;
-            $occ = $evt;
-            $occ['date'] = $d->format('Y-m-d');
-            $occ['id'] = $evt['id'] . '_' . $d->format('Ymd');
-            $occ['recurrence_parent'] = $evt['id'];
-            $occ['recurrence_idx'] = $idx;
-            if (!empty($occ['end_date']) && $occ['end_date'] !== $evt['date']) {
-                $startDt = new DateTime($evt['date']);
-                $endDt = new DateTime($evt['end_date']);
-                $diffDays = $startDt->diff($endDt)->days;
-                $occEnd = clone $d;
-                $occEnd->modify('+' . $diffDays . ' days');
-                $occ['end_date'] = $occEnd->format('Y-m-d');
+            $dateStr = $d->format('Y-m-d');
+            if (isset($exdates[$dateStr])) {
+                $idx++;
+                continue;
             }
-            $expanded[] = $occ;
+            $emitted++;
+            if ($maxCount !== null && $emitted > $maxCount) break;
+            if ($d < $pastLimit) { $idx++; continue; }
+            $expanded[] = buildOccurrence($evt, $dateStr, $idx, $overrides, $completedDates);
             $idx++;
         }
     }
     return $expanded;
+}
+
+function buildOccurrence($evt, $dateStr, $idx, $overrides, $completedDates) {
+    $occ = $evt;
+    $occ['occurrence_date'] = $dateStr;
+    $occ['date'] = $dateStr;
+    $occ['id'] = $evt['id'] . '_' . str_replace('-', '', $dateStr);
+    $occ['recurrence_parent'] = $evt['id'];
+    $occ['recurrence_idx'] = $idx;
+    if (!empty($occ['end_date']) && $occ['end_date'] !== $evt['date']) {
+        $startDt = new DateTime($evt['date']);
+        $endDt = new DateTime($evt['end_date']);
+        $diffDays = $startDt->diff($endDt)->days;
+        $occEnd = new DateTime($dateStr);
+        $occEnd->modify('+' . $diffDays . ' days');
+        $occ['end_date'] = $occEnd->format('Y-m-d');
+    }
+    if (isset($completedDates[$dateStr])) {
+        $occ['completed'] = true;
+    }
+    if (isset($overrides[$dateStr]) && is_array($overrides[$dateStr])) {
+        foreach ($overrides[$dateStr] as $k => $v) {
+            if ($k === 'id' || $k === 'recurrence_parent') continue;
+            $occ[$k] = $v;
+        }
+        $occ['is_override'] = true;
+    }
+    return $occ;
 }
 
 function generateICS($events) {
@@ -107,12 +243,37 @@ function generateICS($events) {
                 if (!empty($evt['recurrence_byday'])) {
                     $rrule .= ';BYDAY=' . $evt['recurrence_byday'];
                 }
+                if (!empty($evt['recurrence_bysetpos'])) {
+                    $rrule .= ';BYSETPOS=' . intval($evt['recurrence_bysetpos']);
+                }
+                if (!empty($evt['recurrence_bymonthday'])) {
+                    $rrule .= ';BYMONTHDAY=' . intval($evt['recurrence_bymonthday']);
+                }
+                if (!empty($evt['recurrence_count']) && intval($evt['recurrence_count']) > 0) {
+                    $rrule .= ';COUNT=' . intval($evt['recurrence_count']);
+                }
                 if (!empty($evt['recurrence_end'])) {
                     $until = str_replace('-', '', $evt['recurrence_end']) . 'T235959';
                     $rrule .= ";UNTIL={$until}";
                 }
                 $ics .= "RRULE:{$rrule}\r\n";
             }
+        }
+        if (!empty($evt['exdates']) && is_array($evt['exdates'])) {
+            $exList = array_map(fn($d) => str_replace('-', '', $d), $evt['exdates']);
+            $ics .= "EXDATE;VALUE=DATE:" . implode(',', $exList) . "\r\n";
+        }
+        if (!empty($evt['attendees']) && is_array($evt['attendees'])) {
+            foreach ($evt['attendees'] as $att) {
+                $email = is_array($att) ? ($att['email'] ?? '') : (string)$att;
+                if (!$email) continue;
+                $cn = is_array($att) && !empty($att['name']) ? ';CN=' . addcslashes($att['name'], ';,:') : '';
+                $ics .= "ATTENDEE{$cn}:mailto:{$email}\r\n";
+            }
+        }
+        if (isset($evt['reminder_minutes']) && $evt['reminder_minutes'] !== null && $evt['reminder_minutes'] !== '') {
+            $mins = intval($evt['reminder_minutes']);
+            $ics .= "BEGIN:VALARM\r\nACTION:DISPLAY\r\nDESCRIPTION:Reminder\r\nTRIGGER:-PT{$mins}M\r\nEND:VALARM\r\n";
         }
         $ics .= "UID:{$evt['id']}@planner\r\nEND:VEVENT\r\n";
     }
@@ -281,28 +442,44 @@ function parseIcs($icsData, $importSource = null) {
     $parsed = [];
     $lines = preg_split('/\r?\n/', $icsData);
     $inEvent = false;
+    $inAlarm = false;
     $current = [];
     foreach ($lines as $line) {
         $line = rtrim($line);
         if ($line === '') continue;
         if ($line === 'BEGIN:VEVENT') {
             $inEvent = true;
+            $inAlarm = false;
             $current = ['type' => 'task', 'color' => 'violet', 'all_day' => false, 'completed' => false, 'recurrence' => 'none', 'end_date' => null, 'recurrence_interval' => 1, 'recurrence_byday' => null];
             if ($importSource) $current['import_source'] = $importSource;
         } elseif ($line === 'END:VEVENT') {
             $inEvent = false;
+            $inAlarm = false;
             if (!empty($current['title']) && !empty($current['date'])) {
                 $current['id'] = uniqid('evt_', true);
                 $current['created_at'] = date('Y-m-d H:i:s');
                 $parsed[] = $current;
             }
             $current = [];
+        } elseif ($inEvent && $line === 'BEGIN:VALARM') {
+            $inAlarm = true;
+        } elseif ($inEvent && $line === 'END:VALARM') {
+            $inAlarm = false;
         } elseif ($inEvent) {
             $colonPos = strpos($line, ':');
             if ($colonPos === false) continue;
             $propPart = substr($line, 0, $colonPos);
             $val = substr($line, $colonPos + 1);
             $propUpper = strtoupper(strtok($propPart, ';'));
+            if ($inAlarm) {
+                if ($propUpper === 'TRIGGER' && !isset($current['reminder_minutes'])) {
+                    if (preg_match('/^-P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?)?$/i', trim($val), $tm)) {
+                        $mins = intval($tm[1] ?? 0) * 1440 + intval($tm[2] ?? 0) * 60 + intval($tm[3] ?? 0);
+                        $current['reminder_minutes'] = $mins;
+                    }
+                }
+                continue;
+            }
             if ($propUpper === 'SUMMARY') {
                 $current['title'] = rtrim(str_replace(['\\n', '\\N', "\r\n", "\n", "\r"], ' ', $val));
             } elseif ($propUpper === 'DESCRIPTION') {
@@ -381,8 +558,23 @@ function parseIcs($icsData, $importSource = null) {
                 if (preg_match('/INTERVAL=(\d+)/i', $rrule, $m)) {
                     $current['recurrence_interval'] = intval($m[1]);
                 }
-                if (preg_match('/BYDAY=([A-Z,]+)/i', $rrule, $m)) {
-                    $current['recurrence_byday'] = strtoupper($m[1]);
+                if (preg_match('/COUNT=(\d+)/i', $rrule, $m)) {
+                    $current['recurrence_count'] = intval($m[1]);
+                }
+                if (preg_match('/BYMONTHDAY=(\d+)/i', $rrule, $m)) {
+                    $current['recurrence_bymonthday'] = intval($m[1]);
+                }
+                if (preg_match('/BYSETPOS=(-?\d+)/i', $rrule, $m)) {
+                    $current['recurrence_bysetpos'] = intval($m[1]);
+                }
+                if (preg_match('/BYDAY=([+-]?\d*[A-Z,+-]+)/i', $rrule, $m)) {
+                    $rawByday = strtoupper($m[1]);
+                    if (preg_match('/^(-?\d+)([A-Z]{2})$/', $rawByday, $bm)) {
+                        $current['recurrence_bysetpos'] = intval($bm[1]);
+                        $current['recurrence_byday'] = $bm[2];
+                    } else {
+                        $current['recurrence_byday'] = $rawByday;
+                    }
                 }
                 if (stripos($rrule, 'UNTIL=') !== false) {
                     $untilVal = substr($rrule, stripos($rrule, 'UNTIL=') + 6);
@@ -391,6 +583,26 @@ function parseIcs($icsData, $importSource = null) {
                     if (strlen($untilClean) === 8) {
                         $current['recurrence_end'] = substr($untilClean, 0, 4) . '-' . substr($untilClean, 4, 2) . '-' . substr($untilClean, 6, 2);
                     }
+                }
+            } elseif ($propUpper === 'EXDATE') {
+                foreach (explode(',', $val) as $exItem) {
+                    $exClean = preg_replace('/[^0-9]/', '', substr(trim($exItem), 0, 8));
+                    if (strlen($exClean) === 8) {
+                        $current['exdates'][] = substr($exClean, 0, 4) . '-' . substr($exClean, 4, 2) . '-' . substr($exClean, 6, 2);
+                    }
+                }
+            } elseif ($propUpper === 'ATTENDEE') {
+                $email = preg_replace('/^mailto:/i', '', trim($val));
+                $cn = null;
+                if (preg_match('/CN=([^;:]+)/i', $propPart, $cnM)) {
+                    $cn = trim($cnM[1], '"');
+                }
+                $partstat = null;
+                if (preg_match('/PARTSTAT=([^;:]+)/i', $propPart, $psM)) {
+                    $partstat = strtoupper(trim($psM[1]));
+                }
+                if ($email !== '') {
+                    $current['attendees'][] = ['email' => $email, 'name' => $cn, 'status' => $partstat];
                 }
             } elseif ($propUpper === 'UID') {
                 $current['import_uid'] = $val;
@@ -471,6 +683,9 @@ function syncCalendarEvents($events, $parsed, $calendarId) {
             $evt['id'] = $old['id'];
             $evt['created_at'] = $old['created_at'] ?? $evt['created_at'];
             $evt['completed'] = $old['completed'] ?? false;
+            if (!empty($old['completed_dates'])) $evt['completed_dates'] = $old['completed_dates'];
+            if (!empty($old['exdates'])) $evt['exdates'] = $old['exdates'];
+            if (!empty($old['overrides'])) $evt['overrides'] = $old['overrides'];
             $updated++;
         } else {
             $added++;

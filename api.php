@@ -2,6 +2,33 @@
 require_once __DIR__ . '/../sso/auth.php';
 require_once __DIR__ . '/src/PlannerFunctions.php';
 require 'config.php';
+require_once __DIR__ . '/src/CalendarFeed.php';
+
+// Public tokenized ICS subscription feed (for Apple Calendar, Google Calendar, etc.)
+if ($_SERVER['REQUEST_METHOD'] === 'GET' && ($_GET['action'] ?? '') === 'feed') {
+    $token = $_GET['token'] ?? '';
+    $tokensFile = DATA_DIR . 'feed_tokens.json';
+    $feedUser = null;
+    if (preg_match('/^[a-f0-9]{32,64}$/', $token) && file_exists($tokensFile)) {
+        $map = json_decode((string)file_get_contents($tokensFile), true);
+        if (is_array($map) && isset($map[$token])) {
+            $feedUser = preg_replace('/[^a-zA-Z0-9_-]/', '', $map[$token]);
+        }
+    }
+    if (!$feedUser) {
+        http_response_code(403);
+        header('Content-Type: text/plain; charset=utf-8');
+        echo 'Invalid or expired feed token';
+        exit;
+    }
+    $feedDataFile = DATA_DIR . $feedUser . '_events.json';
+    $res = withLockedData($feedDataFile, fn($d) => ['save' => false, 'data' => $d]);
+    $events = $res['ok'] ? ($res['data']['events'] ?? []) : [];
+    header('Content-Type: text/calendar; charset=utf-8');
+    header('Content-Disposition: inline; filename="planner.ics"');
+    echo generateICS($events);
+    exit;
+}
 
 $user = requireAuth();
 
@@ -25,118 +52,26 @@ if (empty($username)) {
 $dataFile = DATA_DIR . $username . '_events.json';
 
 function loadData($file) {
-    if (!file_exists($file)) return ['events' => []];
-    $data = json_decode(file_get_contents($file), true);
-    return $data ?: ['events' => []];
+    $res = withLockedData($file, fn($d) => ['save' => false, 'data' => $d]);
+    return $res['ok'] ? $res['data'] : ['events' => []];
 }
 
 function saveData($file, $data) {
-    $tmp = $file . '.' . bin2hex(random_bytes(8)) . '.tmp';
-    if (file_put_contents($tmp, json_encode($data, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE)) === false) {
-        @unlink($tmp);
-        return false;
-    }
-    if (!rename($tmp, $file)) {
-        @unlink($tmp);
-        return false;
-    }
-    return true;
+    $res = withLockedData($file, fn($_d) => ['save' => true, 'data' => $data]);
+    return $res['ok'];
 }
 
-/**
- * Resolve, validate and fetch a calendar feed. Returns
- * ['ok' => true, 'url' => <the URL actually fetched>, 'body' => <ICS text>] or
- * ['ok' => false, 'message' => <what to tell the user>].
- * Every caller that reaches the network goes through this, so the SSRF rules and
- * the "what came back was not a calendar" messages cannot diverge between the
- * first link and every later re-sync.
- */
-function fetchCalendarFeed($rawUrl) {
-    $fail = fn($msg) => ['ok' => false, 'message' => $msg];
-
-    // Accept every form Google Calendar offers (page link, cid link, bare
-    // Calendar ID, webcal) and turn it into the iCal feed before validating.
-    $url = normalizeCalendarUrl($rawUrl);
-    if ($url === null || !filter_var($url, FILTER_VALIDATE_URL)) {
-        return $fail('That does not look like a calendar address. Paste a link ending in .ics, or a Google Calendar ID.');
-    }
-    $allowed = false;
-    foreach (['http://', 'https://'] as $prefix) {
-        if (stripos($url, $prefix) === 0) { $allowed = true; break; }
-    }
-    if (!$allowed) {
-        return $fail('Only http/https/webcal URLs are allowed');
-    }
-
-    // SSRF mitigation: resolve the hostname, reject anything resolving to a
-    // private/internal/reserved address (blocks probing the Docker network),
-    // then pin curl to that exact IP via CURLOPT_RESOLVE (blocks DNS rebinding).
-    // Redirects are not followed, since a redirect target would otherwise
-    // bypass the IP check entirely. See dybtracker2/public/proxy.php for the
-    // reference implementation of this pattern.
-    $scheme = parse_url($url, PHP_URL_SCHEME);
-    $host = parse_url($url, PHP_URL_HOST);
-    $port = parse_url($url, PHP_URL_PORT) ?: ($scheme === 'https' ? 443 : 80);
-    if (!$host || strtolower($host) === 'localhost') {
-        return $fail('Invalid URL');
-    }
-    $ips = filter_var($host, FILTER_VALIDATE_IP) ? [$host] : (gethostbynamel($host) ?: []);
-    if (empty($ips)) {
-        return $fail('Could not resolve host');
-    }
-    foreach ($ips as $ip) {
-        if (!filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE)) {
-            return $fail('Host resolves to a disallowed address');
+function updateFeedTokenMap($username, $newToken, $oldToken = null) {
+    $tokensFile = DATA_DIR . 'feed_tokens.json';
+    withLockedData($tokensFile, function ($map) use ($username, $newToken, $oldToken) {
+        if (!is_array($map)) $map = [];
+        if ($oldToken && isset($map[$oldToken])) unset($map[$oldToken]);
+        foreach ($map as $tok => $u) {
+            if ($u === $username) unset($map[$tok]);
         }
-    }
-
-    $ch = curl_init($url);
-    curl_setopt_array($ch, [
-        CURLOPT_RETURNTRANSFER => true,
-        CURLOPT_FOLLOWLOCATION => false,
-        CURLOPT_TIMEOUT => 15,
-        CURLOPT_USERAGENT => 'Planner/1.0',
-        CURLOPT_RESOLVE => ["{$host}:{$port}:{$ips[0]}"],
-        CURLOPT_SSL_VERIFYPEER => true,
-        CURLOPT_HTTPHEADER => ['Accept: text/calendar, text/plain;q=0.5'],
-        // A feed is not a download; cap it rather than reading it all into memory.
-        CURLOPT_MAXFILESIZE => ICS_MAX_BYTES,
-        CURLOPT_NOPROGRESS => false,
-        CURLOPT_PROGRESSFUNCTION => function ($ch, $dlTotal, $dlNow) {
-            return $dlNow > ICS_MAX_BYTES ? 1 : 0;
-        },
-    ]);
-    $icsData = curl_exec($ch);
-    $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-    $contentType = (string)curl_getinfo($ch, CURLINFO_CONTENT_TYPE);
-    curl_close($ch);
-
-    if ($icsData !== false && strlen($icsData) > ICS_MAX_BYTES) {
-        return $fail('That calendar is too large to import (over ' . (int)(ICS_MAX_BYTES / 1048576) . ' MB).');
-    }
-    $isGoogle = stripos($url, 'google.com') !== false;
-    if ($icsData === false || $httpCode >= 400) {
-        if ($isGoogle && ($httpCode === 404 || $httpCode === 403)) {
-            // Two different things produce this, and they have different fixes:
-            // a public calendar that was never shared, and a private one reached
-            // by its public address instead of its secret one.
-            return $fail('Google returned "not found" for that calendar. Either set it to "Make available to public" under Access permissions, or use its "Secret address in iCal format" from Settings, Integrate calendar — that one works without making the calendar public.');
-        }
-        return $fail('Could not fetch the URL. Check that it\'s accessible.');
-    }
-    if ($httpCode >= 300 && $httpCode < 400) {
-        // Redirects are deliberately not followed — the target would bypass the IP
-        // check above. A Google page link redirects to a sign-in; say so, because
-        // the body of such a response is empty and explains nothing on its own.
-        return $fail($isGoogle
-            ? 'That link sends a browser somewhere else to sign in, so it is not a calendar feed. ' . googleFeedHint()
-            : 'That URL redirects elsewhere, and redirects are not followed. Use the address it points at directly.');
-    }
-    $contentError = icsContentError($icsData, $contentType, $url);
-    if ($contentError !== null) {
-        return $fail($contentError);
-    }
-    return ['ok' => true, 'url' => $url, 'body' => $icsData];
+        $map[$newToken] = $username;
+        return ['save' => true, 'data' => $map];
+    });
 }
 
 $method = $_SERVER['REQUEST_METHOD'];
@@ -163,8 +98,17 @@ if ($method === 'GET') {
     // secret address in the page is one screenshot away from being shared.
     $data['calendars'] = array_map(function ($c) {
         unset($c['url']);
+        if (!isset($c['visible'])) $c['visible'] = true;
         return $c;
     }, $data['calendars'] ?? []);
+    $settings = $data['settings'] ?? [];
+    if (!empty($settings['gotify_token'])) {
+        $settings['has_gotify_token'] = true;
+        $settings['gotify_token'] = '••••••••';
+    } else {
+        $settings['has_gotify_token'] = false;
+    }
+    $data['settings'] = $settings;
     echo json_encode($data);
     exit;
 }
@@ -200,98 +144,146 @@ if ($method === 'POST') {
     if ($action === 'update') {
         $event = $input['event'] ?? null;
         $id = $input['id'] ?? null;
+        $scope = $input['scope'] ?? 'all'; // 'all' | 'single' | 'following'
+        $occDate = $input['occurrence_date'] ?? null;
         if (!$id || !$event) {
             echo json_encode(['status' => 'error', 'message' => 'Missing id or event data']);
             exit;
         }
-        $data = loadData($dataFile);
-        $baseId = $id;
-        if (strpos($id, '_') !== false) {
-            $parts = explode('_', $id);
-            array_pop($parts);
-            $baseId = implode('_', $parts);
-        }
-        if (strpos($baseId, 'evt_') !== 0) $baseId = $id;
-        $found = false;
-        foreach ($data['events'] as $i => $e) {
-            if ($e['id'] === $baseId || $e['id'] === $id) {
-                $event['id'] = $e['id'];
-                $event['created_at'] = $e['created_at'] ?? date('Y-m-d H:i:s');
-                if (!isset($event['completed'])) $event['completed'] = $e['completed'] ?? false;
-                if (!isset($event['all_day'])) $event['all_day'] = $e['all_day'] ?? false;
-                if (!isset($event['recurrence'])) $event['recurrence'] = $e['recurrence'] ?? 'none';
-                if (!isset($event['end_date'])) $event['end_date'] = $e['end_date'] ?? null;
-                if (!isset($event['recurrence_interval'])) $event['recurrence_interval'] = $e['recurrence_interval'] ?? 1;
-                if (!isset($event['recurrence_byday'])) $event['recurrence_byday'] = $e['recurrence_byday'] ?? null;
-                $data['events'][$i] = $event;
-                $found = true;
-                break;
+        $baseId = resolveBaseEventId($id);
+        $tx = withLockedData($dataFile, function ($data) use ($baseId, $id, $event, $scope, $occDate) {
+            $foundIdx = null;
+            foreach ($data['events'] as $i => $e) {
+                if ($e['id'] === $baseId || $e['id'] === $id) {
+                    $foundIdx = $i;
+                    break;
+                }
             }
-        }
-        if (!$found) {
-            echo json_encode(['status' => 'error', 'message' => 'Event not found']);
-            exit;
-        }
-        if (saveData($dataFile, $data)) {
-            echo json_encode(['status' => 'success', 'event' => $event]);
-        } else {
-            echo json_encode(['status' => 'error', 'message' => 'Failed to save']);
-        }
+            if ($foundIdx === null) {
+                return ['save' => false, 'response' => ['status' => 'error', 'message' => 'Event not found']];
+            }
+            $orig = $data['events'][$foundIdx];
+            $isRecurring = !empty($orig['recurrence']) && $orig['recurrence'] !== 'none';
+
+            if ($isRecurring && $scope === 'single' && $occDate) {
+                $override = $event;
+                unset($override['id'], $override['created_at'], $override['recurrence'], $override['recurrence_interval'], $override['recurrence_byday'], $override['recurrence_end'], $override['recurrence_parent'], $override['occurrence_date'], $override['exdates'], $override['overrides']);
+                if (!isset($orig['overrides']) || !is_array($orig['overrides'])) $orig['overrides'] = [];
+                $orig['overrides'][$occDate] = $override;
+                $data['events'][$foundIdx] = $orig;
+                return ['save' => true, 'data' => $data, 'response' => ['status' => 'success', 'event' => $orig]];
+            }
+
+            if ($isRecurring && $scope === 'following' && $occDate && $occDate > $orig['date']) {
+                $prevDay = (new DateTime($occDate))->modify('-1 day')->format('Y-m-d');
+                $orig['recurrence_end'] = $prevDay;
+                $data['events'][$foundIdx] = $orig;
+
+                $newSeries = $event;
+                $newSeries['id'] = uniqid('evt_', true);
+                $newSeries['created_at'] = date('Y-m-d H:i:s');
+                $newSeries['date'] = $event['date'] ?? $occDate;
+                unset($newSeries['recurrence_parent'], $newSeries['occurrence_date'], $newSeries['is_override'], $newSeries['exdates'], $newSeries['overrides']);
+                $data['events'][] = $newSeries;
+                return ['save' => true, 'data' => $data, 'response' => ['status' => 'success', 'event' => $newSeries]];
+            }
+
+            $event['id'] = $orig['id'];
+            $event['created_at'] = $orig['created_at'] ?? date('Y-m-d H:i:s');
+            if (!isset($event['completed'])) $event['completed'] = $orig['completed'] ?? false;
+            if (!isset($event['all_day'])) $event['all_day'] = $orig['all_day'] ?? false;
+            if (!isset($event['recurrence'])) $event['recurrence'] = $orig['recurrence'] ?? 'none';
+            if (!isset($event['end_date'])) $event['end_date'] = $orig['end_date'] ?? null;
+            if (!isset($event['recurrence_interval'])) $event['recurrence_interval'] = $orig['recurrence_interval'] ?? 1;
+            if (!isset($event['recurrence_byday'])) $event['recurrence_byday'] = $orig['recurrence_byday'] ?? null;
+            if (!empty($orig['exdates']) && !isset($event['exdates'])) $event['exdates'] = $orig['exdates'];
+            if (!empty($orig['overrides']) && !isset($event['overrides'])) $event['overrides'] = $orig['overrides'];
+            if (!empty($orig['completed_dates']) && !isset($event['completed_dates'])) $event['completed_dates'] = $orig['completed_dates'];
+            unset($event['recurrence_parent'], $event['occurrence_date'], $event['is_override']);
+            $data['events'][$foundIdx] = $event;
+            return ['save' => true, 'data' => $data, 'response' => ['status' => 'success', 'event' => $event]];
+        });
+        echo json_encode($tx['ok'] ? $tx['result'] : ['status' => 'error', 'message' => $tx['message']]);
         exit;
     }
 
     if ($action === 'toggle_complete') {
         $id = $input['id'] ?? null;
+        $occDate = $input['occurrence_date'] ?? null;
         if (!$id) {
             echo json_encode(['status' => 'error', 'message' => 'Missing id']);
             exit;
         }
-        $data = loadData($dataFile);
-        $baseId = $id;
-        if (strpos($id, '_') !== false) {
-            $parts = explode('_', $id);
-            array_pop($parts);
-            $baseId = implode('_', $parts);
-        }
-        $found = false;
-        foreach ($data['events'] as $i => $e) {
-            if ($e['id'] === $baseId || $e['id'] === $id) {
-                $data['events'][$i]['completed'] = empty($e['completed']);
-                $found = true;
-                break;
+        $baseId = resolveBaseEventId($id);
+        $tx = withLockedData($dataFile, function ($data) use ($baseId, $id, $occDate) {
+            foreach ($data['events'] as $i => $e) {
+                if ($e['id'] === $baseId || $e['id'] === $id) {
+                    $isRecurring = !empty($e['recurrence']) && $e['recurrence'] !== 'none';
+                    if ($isRecurring && $occDate) {
+                        $completedDates = $e['completed_dates'] ?? [];
+                        $idx = array_search($occDate, $completedDates, true);
+                        if ($idx !== false) {
+                            array_splice($completedDates, $idx, 1);
+                            $newState = false;
+                        } else {
+                            $completedDates[] = $occDate;
+                            $newState = true;
+                        }
+                        $data['events'][$i]['completed_dates'] = array_values(array_unique($completedDates));
+                        if (isset($data['events'][$i]['overrides'][$occDate])) {
+                            $data['events'][$i]['overrides'][$occDate]['completed'] = $newState;
+                        }
+                    } else {
+                        $newState = empty($e['completed']);
+                        $data['events'][$i]['completed'] = $newState;
+                    }
+                    return ['save' => true, 'data' => $data, 'response' => ['status' => 'success', 'completed' => $newState]];
+                }
             }
-        }
-        if (!$found) {
-            echo json_encode(['status' => 'error', 'message' => 'Event not found']);
-            exit;
-        }
-        if (saveData($dataFile, $data)) {
-            echo json_encode(['status' => 'success', 'completed' => $data['events'][$i]['completed']]);
-        } else {
-            echo json_encode(['status' => 'error', 'message' => 'Failed to save']);
-        }
+            return ['save' => false, 'response' => ['status' => 'error', 'message' => 'Event not found']];
+        });
+        echo json_encode($tx['ok'] ? $tx['result'] : ['status' => 'error', 'message' => $tx['message']]);
         exit;
     }
 
     if ($action === 'delete') {
         $id = $input['id'] ?? null;
+        $scope = $input['scope'] ?? 'all';
+        $occDate = $input['occurrence_date'] ?? null;
         if (!$id) {
             echo json_encode(['status' => 'error', 'message' => 'Missing id']);
             exit;
         }
-        $data = loadData($dataFile);
-        $baseId = $id;
-        if (strpos($id, '_') !== false) {
-            $parts = explode('_', $id);
-            array_pop($parts);
-            $baseId = implode('_', $parts);
-        }
-        $data['events'] = array_values(array_filter($data['events'], fn($e) => $e['id'] !== $baseId && $e['id'] !== $id));
-        if (saveData($dataFile, $data)) {
-            echo json_encode(['status' => 'success']);
-        } else {
-            echo json_encode(['status' => 'error', 'message' => 'Failed to save']);
-        }
+        $baseId = resolveBaseEventId($id);
+        $tx = withLockedData($dataFile, function ($data) use ($baseId, $id, $scope, $occDate) {
+            if ($scope === 'single' && $occDate) {
+                foreach ($data['events'] as $i => $e) {
+                    if ($e['id'] === $baseId || $e['id'] === $id) {
+                        $ex = $e['exdates'] ?? [];
+                        $ex[] = $occDate;
+                        $data['events'][$i]['exdates'] = array_values(array_unique($ex));
+                        return ['save' => true, 'data' => $data, 'response' => ['status' => 'success']];
+                    }
+                }
+                return ['save' => false, 'response' => ['status' => 'error', 'message' => 'Event not found']];
+            }
+            if ($scope === 'following' && $occDate) {
+                foreach ($data['events'] as $i => $e) {
+                    if ($e['id'] === $baseId || $e['id'] === $id) {
+                        if ($occDate <= $e['date']) {
+                            array_splice($data['events'], $i, 1);
+                        } else {
+                            $data['events'][$i]['recurrence_end'] = (new DateTime($occDate))->modify('-1 day')->format('Y-m-d');
+                        }
+                        return ['save' => true, 'data' => $data, 'response' => ['status' => 'success']];
+                    }
+                }
+                return ['save' => false, 'response' => ['status' => 'error', 'message' => 'Event not found']];
+            }
+            $data['events'] = array_values(array_filter($data['events'], fn($e) => $e['id'] !== $baseId && $e['id'] !== $id));
+            return ['save' => true, 'data' => $data, 'response' => ['status' => 'success']];
+        });
+        echo json_encode($tx['ok'] ? $tx['result'] : ['status' => 'error', 'message' => $tx['message']]);
         exit;
     }
 
@@ -488,6 +480,88 @@ if ($method === 'POST') {
         } else {
             echo json_encode(['status' => 'error', 'message' => 'Failed to save']);
         }
+        exit;
+    }
+
+    if ($action === 'update_calendar') {
+        $calId = $input['id'] ?? '';
+        $tx = withLockedData($dataFile, function ($data) use ($calId, $input) {
+            $calendars = $data['calendars'] ?? [];
+            $updated = null;
+            foreach ($calendars as &$c) {
+                if (($c['id'] ?? '') === $calId) {
+                    if (isset($input['label']) && trim((string)$input['label']) !== '') {
+                        $c['label'] = mb_substr(trim((string)$input['label']), 0, 80);
+                        $c['label_custom'] = true;
+                    }
+                    if (isset($input['color'])) {
+                        $c['color'] = preg_replace('/[^a-z]/', '', (string)$input['color']) ?: null;
+                    }
+                    if (isset($input['visible'])) {
+                        $c['visible'] = (bool)$input['visible'];
+                    }
+                    $updated = $c;
+                    unset($updated['url']);
+                    break;
+                }
+            }
+            unset($c);
+            if (!$updated) {
+                return ['save' => false, 'response' => ['status' => 'error', 'message' => 'No such linked calendar']];
+            }
+            $data['calendars'] = $calendars;
+            return ['save' => true, 'data' => $data, 'response' => ['status' => 'success', 'calendar' => $updated]];
+        });
+        echo json_encode($tx['ok'] ? $tx['result'] : ['status' => 'error', 'message' => $tx['message']]);
+        exit;
+    }
+
+    if ($action === 'update_settings') {
+        $incoming = $input['settings'] ?? [];
+        if (!is_array($incoming)) $incoming = [];
+        $tx = withLockedData($dataFile, function ($data) use ($incoming) {
+            $settings = $data['settings'] ?? [];
+            $allowedKeys = ['secondary_timezone', 'default_reminder_minutes', 'gotify_enabled', 'gotify_url', 'local_calendar_visible'];
+            foreach ($allowedKeys as $k) {
+                if (array_key_exists($k, $incoming)) {
+                    $settings[$k] = $incoming[$k];
+                }
+            }
+            if (!empty($incoming['gotify_token']) && $incoming['gotify_token'] !== '••••••••') {
+                $settings['gotify_token'] = trim((string)$incoming['gotify_token']);
+            }
+            $data['settings'] = $settings;
+            $pub = $settings;
+            if (!empty($pub['gotify_token'])) {
+                $pub['has_gotify_token'] = true;
+                $pub['gotify_token'] = '••••••••';
+            } else {
+                $pub['has_gotify_token'] = false;
+            }
+            return ['save' => true, 'data' => $data, 'response' => ['status' => 'success', 'settings' => $pub]];
+        });
+        echo json_encode($tx['ok'] ? $tx['result'] : ['status' => 'error', 'message' => $tx['message']]);
+        exit;
+    }
+
+    if ($action === 'get_feed_token' || $action === 'rotate_feed_token') {
+        $rotate = ($action === 'rotate_feed_token');
+        $tx = withLockedData($dataFile, function ($data) use ($rotate) {
+            $settings = $data['settings'] ?? [];
+            $oldToken = $settings['feed_token'] ?? null;
+            if ($rotate || empty($oldToken)) {
+                $newToken = bin2hex(random_bytes(24));
+                $settings['feed_token'] = $newToken;
+                $data['settings'] = $settings;
+                return ['save' => true, 'data' => $data, 'response' => ['status' => 'success', 'token' => $newToken, 'old_token' => $oldToken]];
+            }
+            return ['save' => false, 'response' => ['status' => 'success', 'token' => $oldToken, 'old_token' => null]];
+        });
+        if ($tx['ok'] && ($tx['result']['status'] ?? '') === 'success') {
+            updateFeedTokenMap($username, $tx['result']['token'], $tx['result']['old_token'] ?? null);
+            unset($tx['result']['old_token']);
+        }
+        echo json_encode($tx['ok'] ? $tx['result'] : ['status' => 'error', 'message' => $tx['message']]);
         exit;
     }
 

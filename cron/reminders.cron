@@ -1,0 +1,2 @@
+# Send Planner Gotify reminders every minute
+* * * * * www-data php /var/www/html/planner/cron/send_reminders.php >/dev/null 2>&1

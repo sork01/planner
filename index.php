@@ -18,6 +18,8 @@ $displayName = htmlspecialchars($user['display_name']);
 <html lang="en">
 <head>
     <link rel="icon" type="image/svg+xml" href="favicon.svg">
+    <link rel="manifest" href="manifest.json">
+    <meta name="theme-color" content="#09090b">
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="csrf-token" content="<?= htmlspecialchars($csrfToken) ?>">
@@ -143,8 +145,10 @@ $displayName = htmlspecialchars($user['display_name']);
             </div>
             <div class="flex items-center gap-1">
                 <div class="flex items-center bg-zinc-800 rounded-full overflow-hidden desktop-nav">
+                    <button id="btnDay" onclick="setView('day')" class="px-3 py-1.5 text-sm font-medium transition">Day</button>
                     <button id="btnWeek" onclick="setView('week')" class="px-3 py-1.5 text-sm font-medium transition">Week</button>
                     <button id="btnMonth" onclick="setView('month')" class="px-3 py-1.5 text-sm font-medium transition">Month</button>
+                    <button id="btnAgenda" onclick="setView('agenda')" class="px-3 py-1.5 text-sm font-medium transition">Agenda</button>
                 </div>
                 <button onclick="goToday()" class="text-sm bg-zinc-800 hover:bg-zinc-700 px-3 py-1.5 rounded-full transition">Today</button>
                 <button onclick="navPrev()" class="p-1.5 hover:bg-zinc-800 rounded-lg transition">
@@ -153,8 +157,14 @@ $displayName = htmlspecialchars($user['display_name']);
                 <button onclick="navNext()" class="p-1.5 hover:bg-zinc-800 rounded-lg transition">
                     <svg class="w-4 h-4 md:w-5 md:h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/></svg>
                 </button>
+                <button onclick="openCommandPalette()" class="p-1.5 hover:bg-zinc-800 rounded-lg transition text-zinc-400 hover:text-zinc-200 hidden md:inline-flex items-center gap-1 text-xs" title="Command Palette (Ctrl/Cmd+K)">
+                    <span class="kbd">⌘K</span>
+                </button>
+                <button onclick="openSettingsModal()" class="p-1.5 hover:bg-zinc-800 rounded-lg transition text-zinc-400 hover:text-zinc-200" title="Settings &amp; Feeds">
+                    <svg class="w-4 h-4 md:w-5 md:h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"/><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/></svg>
+                </button>
                 <button onclick="openKeyboardHelp()" class="p-1.5 hover:bg-zinc-800 rounded-lg transition text-zinc-500 hover:text-zinc-300 hidden md:inline-flex" title="Keyboard shortcuts">
-                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6V4m0 2a2 2 0 100 4m0-2a2 2 0 110 4m-6 8a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4m6 6v10m6-2a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4"/></svg>
+                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8.228 9c.549-1.165 2.03-2 3.772-2 2.21 0 4 1.343 4 3 0 1.4-1.278 2.575-3.006 2.907-.542.104-.994.54-.994 1.093m0 3h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
                 </button>
                 <?php if ($demoMode): ?>
                 <a href="/sso/?redirect=<?= urlencode('/planner/') ?>" class="text-blue-400 hover:text-blue-300 text-sm ml-2">Log in</a>
@@ -166,6 +176,10 @@ $displayName = htmlspecialchars($user['display_name']);
 
         <div class="flex flex-1 overflow-hidden">
             <div id="calendarArea" class="flex-1 overflow-hidden flex flex-col">
+                <div id="dayView" class="flex-1 overflow-hidden flex flex-col hidden">
+                    <div id="dayHeaderRow" class="border-b border-zinc-800 bg-zinc-900 shrink-0 py-2 px-4 text-sm font-medium"></div>
+                    <div id="dayGrid" class="flex-1 overflow-y-auto scrollbar-thin"></div>
+                </div>
                 <div id="weekView" class="flex-1 overflow-hidden flex flex-col">
                     <div class="grid grid-cols-8 border-b border-zinc-800 bg-zinc-900 shrink-0 week-header-row">
                         <div class="py-2 px-1 text-xs text-zinc-500 text-center" id="weekNumLabel"></div>
@@ -181,6 +195,8 @@ $displayName = htmlspecialchars($user['display_name']);
                     </div>
                 </div>
                 <div id="monthView" class="flex-1 overflow-y-auto scrollbar-thin hidden">
+                </div>
+                <div id="agendaView" class="flex-1 overflow-y-auto scrollbar-thin hidden p-4 md:p-6">
                 </div>
             </div>
 
@@ -210,6 +226,8 @@ $displayName = htmlspecialchars($user['display_name']);
                         <button onclick="toggleFilter('deadline')" data-filter="deadline" class="text-xs px-2.5 py-1 rounded-full bg-zinc-800 text-zinc-400 transition">Deadlines</button>
                     </div>
                 </div>
+                <div id="sidebarCalendars" class="px-4 py-2.5 border-b border-zinc-800 space-y-1.5"></div>
+                <div id="miniMonth" class="px-4 py-3 border-b border-zinc-800"></div>
                 <div id="sidebarEvents" class="flex-1 overflow-y-auto scrollbar-thin p-4 space-y-2">
                 </div>
             </div>
@@ -334,6 +352,25 @@ $displayName = htmlspecialchars($user['display_name']);
                     <label class="block text-sm text-zinc-400 mb-1">Description</label>
                     <textarea id="eventDesc" rows="3" class="w-full bg-zinc-800 border border-zinc-700 rounded-2xl px-4 py-3 focus:outline-none focus:border-violet-500 transition resize-none"></textarea>
                 </div>
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                        <label class="block text-sm text-zinc-400 mb-1">Reminder</label>
+                        <select id="eventReminder" class="w-full bg-zinc-800 border border-zinc-700 rounded-2xl px-4 py-3 focus:outline-none focus:border-violet-500 transition">
+                            <option value="">Default</option>
+                            <option value="-1">No reminder</option>
+                            <option value="0">At time of event</option>
+                            <option value="5">5 minutes before</option>
+                            <option value="15">15 minutes before</option>
+                            <option value="30">30 minutes before</option>
+                            <option value="60">1 hour before</option>
+                            <option value="1440">1 day before</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label class="block text-sm text-zinc-400 mb-1">Attendees</label>
+                        <input id="eventAttendees" type="text" placeholder="alice@example.com, bob@..." class="w-full bg-zinc-800 border border-zinc-700 rounded-2xl px-4 py-3 focus:outline-none focus:border-violet-500 transition text-sm">
+                    </div>
+                </div>
                 <div>
                     <label class="block text-sm text-zinc-400 mb-1">Color</label>
                     <div id="colorPicker" class="flex gap-2 flex-wrap">
@@ -403,12 +440,15 @@ $displayName = htmlspecialchars($user['display_name']);
         <div class="bg-zinc-900 rounded-3xl w-full max-w-md p-8 modal-content">
             <h3 class="text-xl font-bold mb-4">Keyboard Shortcuts</h3>
             <div class="space-y-2 text-sm">
+                <div class="flex justify-between"><span>Command palette</span><span class="kbd">⌘K</span></div>
                 <div class="flex justify-between"><span>New event</span><span class="kbd">N</span></div>
                 <div class="flex justify-between"><span>Today</span><span class="kbd">T</span></div>
                 <div class="flex justify-between"><span>Previous</span><span class="kbd">←</span></div>
                 <div class="flex justify-between"><span>Next</span><span class="kbd">→</span></div>
+                <div class="flex justify-between"><span>Day view</span><span class="kbd">D</span></div>
                 <div class="flex justify-between"><span>Week view</span><span class="kbd">W</span></div>
                 <div class="flex justify-between"><span>Month view</span><span class="kbd">M</span></div>
+                <div class="flex justify-between"><span>Agenda view</span><span class="kbd">A</span></div>
                 <div class="flex justify-between"><span>Focus search</span><span class="kbd">/</span></div>
                 <div class="flex justify-between"><span>Close modal</span><span class="kbd">Esc</span></div>
             </div>
@@ -444,6 +484,99 @@ $displayName = htmlspecialchars($user['display_name']);
         </div>
     </div>
 
+    <!-- Event Quick-Preview Popover -->
+    <div id="eventPopover" class="hidden fixed z-50 w-80 max-w-[calc(100vw-24px)] bg-zinc-900 border border-zinc-700 rounded-2xl shadow-2xl p-4 modal-content"></div>
+
+    <!-- Recurrence Scope Modal -->
+    <div id="recurrenceScopeModal" class="hidden fixed inset-0 bg-black/80 flex items-center justify-center z-50 p-4 modal-backdrop">
+        <div class="bg-zinc-900 rounded-3xl w-full max-w-sm p-6 modal-content border border-zinc-800">
+            <h3 id="scopeModalTitle" class="text-lg font-bold mb-2">Edit recurring event</h3>
+            <p class="text-sm text-zinc-400 mb-4">Choose which occurrences this change applies to:</p>
+            <div class="space-y-2">
+                <button id="scopeSingleBtn" class="w-full text-left px-4 py-3 rounded-2xl bg-zinc-800 hover:bg-zinc-700 text-sm font-medium transition">This event only</button>
+                <button id="scopeFollowingBtn" class="w-full text-left px-4 py-3 rounded-2xl bg-zinc-800 hover:bg-zinc-700 text-sm font-medium transition">This and following events</button>
+                <button id="scopeAllBtn" class="w-full text-left px-4 py-3 rounded-2xl bg-zinc-800 hover:bg-zinc-700 text-sm font-medium transition">All events in series</button>
+            </div>
+            <button onclick="closeScopeModal()" class="mt-4 w-full py-2.5 rounded-2xl border border-zinc-700 hover:bg-zinc-800 text-sm transition">Cancel</button>
+        </div>
+    </div>
+
+    <!-- Settings & Feed Modal -->
+    <div id="settingsModal" class="hidden fixed inset-0 bg-black/80 flex items-center justify-center z-50 p-4 modal-backdrop">
+        <div class="bg-zinc-900 rounded-3xl w-full max-w-lg p-6 md:p-8 modal-content max-h-[90vh] overflow-y-auto scrollbar-thin">
+            <div class="flex justify-between items-center mb-6">
+                <h3 class="text-xl md:text-2xl font-bold">Settings &amp; Feeds</h3>
+                <button onclick="closeSettingsModal()" class="p-2 hover:bg-zinc-800 rounded-lg">
+                    <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
+                </button>
+            </div>
+            <div class="space-y-5">
+                <div>
+                    <label class="block text-sm text-zinc-400 mb-1">Secondary Timezone Column</label>
+                    <select id="settingSecondaryTz" class="w-full bg-zinc-800 border border-zinc-700 rounded-2xl px-4 py-3 text-sm focus:outline-none focus:border-violet-500">
+                        <option value="">None (single timezone)</option>
+                        <option value="UTC">UTC</option>
+                        <option value="America/New_York">America/New_York (ET)</option>
+                        <option value="America/Chicago">America/Chicago (CT)</option>
+                        <option value="America/Los_Angeles">America/Los_Angeles (PT)</option>
+                        <option value="Europe/London">Europe/London</option>
+                        <option value="Europe/Berlin">Europe/Berlin</option>
+                        <option value="Asia/Tokyo">Asia/Tokyo</option>
+                        <option value="Australia/Sydney">Australia/Sydney</option>
+                    </select>
+                </div>
+                <div>
+                    <label class="block text-sm text-zinc-400 mb-1">Default Reminder</label>
+                    <select id="settingDefaultReminder" class="w-full bg-zinc-800 border border-zinc-700 rounded-2xl px-4 py-3 text-sm focus:outline-none focus:border-violet-500">
+                        <option value="-1">No reminder</option>
+                        <option value="0">At time of event</option>
+                        <option value="5">5 minutes before</option>
+                        <option value="15">15 minutes before</option>
+                        <option value="30">30 minutes before</option>
+                        <option value="60">1 hour before</option>
+                        <option value="1440">1 day before</option>
+                    </select>
+                </div>
+                <div class="border-t border-zinc-800 pt-4">
+                    <label class="block text-sm font-medium text-zinc-200 mb-1">Private ICS Subscription Feed</label>
+                    <p class="text-xs text-zinc-500 mb-2">Subscribe from Apple Calendar, Google Calendar, or Thunderbird (read-only).</p>
+                    <div class="flex gap-2">
+                        <input id="settingFeedUrl" type="text" readonly class="flex-1 min-w-0 bg-zinc-800 border border-zinc-700 rounded-2xl px-3 py-2 text-xs font-mono text-zinc-300">
+                        <button type="button" onclick="copyFeedUrl()" class="px-3 py-2 rounded-2xl bg-zinc-800 hover:bg-zinc-700 text-xs font-medium">Copy</button>
+                        <button type="button" onclick="rotateFeedToken()" class="px-3 py-2 rounded-2xl border border-zinc-700 hover:bg-zinc-800 text-xs">Rotate</button>
+                    </div>
+                </div>
+                <div class="border-t border-zinc-800 pt-4 space-y-3">
+                    <div class="flex items-center justify-between">
+                        <div>
+                            <div class="text-sm font-medium text-zinc-200">Gotify Push Reminders</div>
+                            <div class="text-xs text-zinc-500">Send reminders even when the browser tab is closed</div>
+                        </div>
+                        <input id="settingGotifyEnabled" type="checkbox" class="w-4 h-4 accent-violet-500">
+                    </div>
+                    <input id="settingGotifyUrl" type="url" placeholder="https://gotify.example.com" class="w-full bg-zinc-800 border border-zinc-700 rounded-2xl px-4 py-2.5 text-sm focus:outline-none focus:border-violet-500">
+                    <input id="settingGotifyToken" type="password" placeholder="App token" class="w-full bg-zinc-800 border border-zinc-700 rounded-2xl px-4 py-2.5 text-sm focus:outline-none focus:border-violet-500">
+                </div>
+            </div>
+            <div class="mt-6 flex gap-3">
+                <button onclick="closeSettingsModal()" class="flex-1 py-3 rounded-2xl border border-zinc-700 hover:bg-zinc-800 transition">Cancel</button>
+                <button onclick="saveSettings()" class="flex-1 py-3 bg-violet-600 hover:bg-violet-500 rounded-2xl font-semibold transition">Save Settings</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Command Palette Modal -->
+    <div id="commandPaletteModal" class="hidden fixed inset-0 bg-black/80 flex items-start justify-center z-50 pt-20 p-4 modal-backdrop">
+        <div class="bg-zinc-900 border border-zinc-700 rounded-3xl w-full max-w-lg overflow-hidden shadow-2xl modal-content">
+            <div class="p-3 border-b border-zinc-800 flex items-center gap-2">
+                <svg class="w-5 h-5 text-zinc-500 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
+                <input id="commandPaletteInput" type="text" placeholder="Type a command or search events..." class="w-full bg-transparent text-sm focus:outline-none py-1" oninput="renderCommandPalette()">
+                <span class="kbd shrink-0">Esc</span>
+            </div>
+            <div id="commandPaletteList" class="max-h-80 overflow-y-auto scrollbar-thin p-2 space-y-1"></div>
+        </div>
+    </div>
+
     <div id="toastContainer" class="fixed bottom-20 md:bottom-6 right-6 z-50 space-y-2 no-print"></div>
 
     <div id="mobileSidebarOverlay" class="hidden fixed inset-0 bg-black/60 z-40" onclick="toggleMobileSidebar()"></div>
@@ -472,6 +605,12 @@ $displayName = htmlspecialchars($user['display_name']);
           // (an inline onclick throws a ReferenceError and the button just does nothing).
           // Versioning by mtime makes that pairing impossible. ?>
     <script src="js/maps.js?v=<?= filemtime(__DIR__ . '/js/maps.js') ?>"></script>
+    <script src="js/layout.js?v=<?= filemtime(__DIR__ . '/js/layout.js') ?>"></script>
     <script src="js/app.js?v=<?= filemtime(__DIR__ . '/js/app.js') ?>"></script>
+    <script>
+        if ('serviceWorker' in navigator) {
+            navigator.serviceWorker.register('sw.js').catch(function() {});
+        }
+    </script>
 </body>
 </html>

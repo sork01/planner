@@ -454,6 +454,91 @@ assert_eq(icsUnescapeText('C:\\\\path\\nx'), 'C:\\path x', 'An escaped backslash
 assert_eq(icsUnescapeText('  padded  '), 'padded', 'Trimmed');
 
 // ============================================================
+echo "\nTest 36: expandRecurrence handles exdates, overrides, and completed_dates\n";
+$today = date('Y-m-d');
+$nextWeek = date('Y-m-d', strtotime('+7 days'));
+$twoWeeks = date('Y-m-d', strtotime('+14 days'));
+$res = expandRecurrence([[
+    'id' => 'evt_ex',
+    'title' => 'Standup',
+    'date' => $today,
+    'type' => 'meeting',
+    'start_time' => '09:00',
+    'recurrence' => 'weekly',
+    'recurrence_end' => $twoWeeks,
+    'exdates' => [$nextWeek],
+    'completed_dates' => [$today],
+    'overrides' => [$twoWeeks => ['title' => 'Special Standup', 'start_time' => '10:30']]
+]]);
+assert_eq(count($res), 2, 'Exdate skipped one of 3 occurrences');
+assert_eq($res[0]['completed'], true, 'First occurrence marked completed via completed_dates');
+assert_eq($res[1]['title'], 'Special Standup', 'Third occurrence overridden title');
+assert_eq($res[1]['start_time'], '10:30', 'Third occurrence overridden time');
+
+echo "\nTest 37: expandRecurrence handles COUNT and monthly BYSETPOS\n";
+$resCount = expandRecurrence([[
+    'id' => 'evt_cnt',
+    'title' => 'Limited',
+    'date' => $today,
+    'type' => 'task',
+    'recurrence' => 'daily',
+    'recurrence_count' => 3
+]]);
+assert_eq(count($resCount), 3, 'COUNT=3 stops at 3 occurrences');
+
+$firstOfMonth = date('Y-m-01');
+$resPos = expandRecurrence([[
+    'id' => 'evt_pos',
+    'title' => 'Last Friday',
+    'date' => $firstOfMonth,
+    'type' => 'meeting',
+    'recurrence' => 'monthly',
+    'recurrence_byday' => 'FR',
+    'recurrence_bysetpos' => -1,
+    'recurrence_count' => 2
+]]);
+assert_eq(count($resPos), 2, 'Monthly BYSETPOS=-1 emitted 2 occurrences');
+assert_eq(date('N', strtotime($resPos[0]['date'])), '5', 'First occurrence is a Friday');
+
+echo "\nTest 38: parseIcs & generateICS handle EXDATE, ATTENDEE, and VALARM\n";
+$icsRich = generateICS([[
+    'id' => 'evt_rich',
+    'title' => 'Sync',
+    'date' => '2026-10-01',
+    'start_time' => '14:00',
+    'end_time' => '15:00',
+    'type' => 'meeting',
+    'all_day' => false,
+    'recurrence' => 'weekly',
+    'exdates' => ['2026-10-08'],
+    'attendees' => [['email' => 'alice@example.com', 'name' => 'Alice']],
+    'reminder_minutes' => 30,
+]]);
+$parsedRich = parseIcs($icsRich);
+assert_eq($parsedRich[0]['exdates'], ['2026-10-08'], 'EXDATE round-tripped');
+assert_eq($parsedRich[0]['attendees'][0]['email'], 'alice@example.com', 'ATTENDEE email round-tripped');
+assert_eq($parsedRich[0]['reminder_minutes'], 30, 'VALARM trigger round-tripped');
+
+echo "\nTest 39: extractMeetingUrl and resolveBaseEventId\n";
+assert_eq(extractMeetingUrl('https://meet.google.com/abc-defg-hij', ''), 'https://meet.google.com/abc-defg-hij', 'Extracts Google Meet URL');
+assert_eq(extractMeetingUrl('', 'Join https://zoom.us/j/123456789 now.'), 'https://zoom.us/j/123456789', 'Extracts Zoom URL from description');
+assert_eq(extractMeetingUrl('Office', 'No link'), null, 'Returns null when no meeting URL');
+assert_eq(resolveBaseEventId('evt_abc123_20261121'), 'evt_abc123', 'Strips occurrence date suffix');
+assert_eq(resolveBaseEventId('evt_abc123'), 'evt_abc123', 'Leaves base ID intact');
+
+echo "\nTest 40: withLockedData atomically updates JSON\n";
+$tmpJson = sys_get_temp_dir() . '/planner_lock_test_' . bin2hex(random_bytes(4)) . '.json';
+$tx = withLockedData($tmpJson, function ($d) {
+    $d['events'][] = ['id' => 'evt_1', 'title' => 'Locked'];
+    return ['save' => true, 'data' => $d, 'response' => 'ok'];
+});
+assert_eq($tx['ok'], true, 'withLockedData succeeded');
+$readBack = json_decode(file_get_contents($tmpJson), true);
+assert_eq($readBack['events'][0]['title'], 'Locked', 'Data persisted atomically');
+@unlink($tmpJson);
+@unlink($tmpJson . '.lock');
+
+// ============================================================
 $total = $passed + $failed;
 echo "\n" . str_repeat('=', 50) . "\n";
 echo "PlannerFunctions Tests: $passed passed, $failed failed ($total total)\n";

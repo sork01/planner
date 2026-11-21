@@ -1,0 +1,4 @@
+# Refresh linked calendar feeds twice daily at 06:00 and 18:00 (server time).
+# Add this line to the existing user crontab; do not run `crontab <file>`, which
+# would replace unrelated scheduled jobs.
+0 6,18 * * * docker exec -u www-data php8site php /var/www/planner/cron/refresh_linked_calendars.php >> /home/serveperry/webserver/www/planner/data/linked-calendar-refresh.log 2>&1
