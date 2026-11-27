@@ -115,7 +115,7 @@ $testPassword = 'TestPass123!';
 register_shutdown_function(function() {
     global $cookieJar, $testUser, $base;
     @unlink($cookieJar);
-    exec("docker exec php8site sh -c 'rm -f /var/www/planner/data/{$testUser}_events.json' 2>/dev/null");
+    exec("docker exec php8site sh -c 'rm -f /var/www/planner/data/{$testUser}_*' 2>/dev/null");
 });
 
 echo "Getting CSRF token from SSO...\n";
@@ -300,6 +300,35 @@ assert_contains($res['body'], 'js/maps.js?v=', 'maps.js is loaded, and cache-bus
 $res = get($base . 'js/maps.js');
 assert_true($res['http_code'] === 200 || $res['http_code'] === 304, 'maps.js is served');
 
+echo "\nTest 26: period tracker saves, validates and stays out of exports\n";
+$periodStart = date('Y-m-d', strtotime('-3 days'));
+$res = post($base . 'api.php', ['action' => 'period_save', 'start' => $periodStart]);
+assert_eq($res['http_code'], 403, 'Saving a period needs CSRF');
+$res = post($base . 'api.php', ['action' => 'period_save', 'start' => $periodStart], $csrf2);
+$body = json_decode($res['body'], true);
+assert_eq($body['status'] ?? '', 'success', 'First day saved');
+$res = post($base . 'api.php', ['action' => 'period_save', 'start' => date('Y-m-d', strtotime('+10 days'))], $csrf2);
+assert_eq(json_decode($res['body'], true)['status'] ?? '', 'error', 'Future first day rejected');
+$res = post($base . 'api.php', ['action' => 'period_settings', 'settings' => ['cycle_length' => 30]], $csrf2);
+assert_eq(json_decode($res['body'], true)['period']['settings']['cycle_length'] ?? null, 30, 'Cycle length saved');
+$body = json_decode(get($base . 'api.php')['body'], true);
+assert_eq($body['period']['periods'] ?? null, [['start' => $periodStart, 'end' => null]], 'GET returns the history');
+assert_false(str_contains(json_encode($body['events']), $periodStart . '","end'), 'It is not stored among the events');
+$token = json_decode(post($base . 'api.php', ['action' => 'get_feed_token'], $csrf2)['body'], true)['token'] ?? '';
+foreach (['export_ics', 'feed&token=' . $token] as $q) {
+    $ics = get($base . 'api.php?action=' . $q)['body'];
+    assert_contains($ics, 'BEGIN:VCALENDAR', 'Calendar produced');
+    assert_false((bool)preg_match('/period|ovulation|fertil/i', $ics), 'No period data in ' . strtok($q, '&'));
+}
+$res = get($base . 'data/' . $testUser . '_period.json');
+assert_true(in_array($res['http_code'], [403, 404]), 'Period file is not served');
+$res = post($base . 'api.php', ['action' => 'period_delete', 'start' => $periodStart], $csrf2);
+assert_eq(json_decode($res['body'], true)['period']['periods'] ?? null, [], 'Entry deleted');
+$res = get($base);
+foreach (['id="periodModal"', 'id="periodCard"', 'js/period.js?v='] as $needle) {
+    assert_contains($res['body'], $needle, 'Page carries the tracker');
+}
+
 // ============================================================
 echo "\n=== Cleanup ===\n";
 
@@ -307,8 +336,13 @@ exec("docker exec php8site sh -c 'rm -f /var/www/sso/data/{$testUser}.json' 2>/d
 echo "  Cleaned up SSO test user\n";
 exec("docker exec php8site sh -c 'rm -f /var/www/sso/data/rate_limits/*.json /var/www/sso/data/rate_limits/*.lock' 2>/dev/null");
 echo "  Cleaned up rate limiter\n";
-exec("docker exec php8site sh -c 'rm -f /var/www/planner/data/{$testUser}_events.json' 2>/dev/null");
+exec("docker exec php8site sh -c 'rm -f /var/www/planner/data/{$testUser}_*' 2>/dev/null");
 echo "  Cleaned up planner test data\n";
+// Test 26 asks for a feed token; drop this test user's entry from the shared token map.
+$prune = '$f="/var/www/planner/data/feed_tokens.json"; if (is_file($f)) { require "/var/www/planner/src/PlannerFunctions.php"; '
+    . 'withLockedData($f, fn($m) => ["save" => true, "data" => array_filter($m, fn($u) => $u !== $argv[1])]); }';
+exec('docker exec -u www-data php8site php -r ' . escapeshellarg($prune) . ' ' . escapeshellarg($testUser));
+echo "  Cleaned up feed token\n";
 @unlink($cookieJar);
 echo "  Cleaned up cookie jar\n";
 

@@ -3,6 +3,7 @@ require_once __DIR__ . '/../sso/auth.php';
 require_once __DIR__ . '/src/PlannerFunctions.php';
 require 'config.php';
 require_once __DIR__ . '/src/CalendarFeed.php';
+require_once __DIR__ . '/src/PeriodFunctions.php';
 
 // Public tokenized ICS subscription feed (for Apple Calendar, Google Calendar, etc.)
 if ($_SERVER['REQUEST_METHOD'] === 'GET' && ($_GET['action'] ?? '') === 'feed') {
@@ -50,6 +51,8 @@ if (empty($username)) {
 }
 
 $dataFile = DATA_DIR . $username . '_events.json';
+// Health data, kept apart from the events so no export or feed can pick it up.
+$periodFile = DATA_DIR . $username . '_period.json';
 
 function loadData($file) {
     $res = withLockedData($file, fn($d) => ['save' => false, 'data' => $d]);
@@ -109,6 +112,9 @@ if ($method === 'GET') {
         $settings['has_gotify_token'] = false;
     }
     $data['settings'] = $settings;
+    $period = withLockedData($periodFile, fn($d) => ['save' => false, 'data' => $d]);
+    // null (not an empty history) when it could not be read.
+    $data['period'] = $period['ok'] ? periodData($period['data']) : null;
     echo json_encode($data);
     exit;
 }
@@ -561,6 +567,26 @@ if ($method === 'POST') {
             updateFeedTokenMap($username, $tx['result']['token'], $tx['result']['old_token'] ?? null);
             unset($tx['result']['old_token']);
         }
+        echo json_encode($tx['ok'] ? $tx['result'] : ['status' => 'error', 'message' => $tx['message']]);
+        exit;
+    }
+
+    if (in_array($action, ['period_save', 'period_delete', 'period_settings'], true)) {
+        $tx = withLockedData($periodFile, function ($raw) use ($action, $input) {
+            $data = periodData($raw);
+            $str = fn($k) => is_string($input[$k] ?? null) ? $input[$k] : '';
+            if ($action === 'period_save') {
+                $res = periodSave($data, $str('start'), $str('end'), $str('original_start'), date('Y-m-d'));
+            } elseif ($action === 'period_delete') {
+                $res = periodDelete($data, $str('start'));
+            } else {
+                $res = periodSettings($data, is_array($input['settings'] ?? null) ? $input['settings'] : []);
+            }
+            if (!$res['ok']) {
+                return ['save' => false, 'response' => ['status' => 'error', 'message' => $res['message']]];
+            }
+            return ['save' => true, 'data' => $res['data'], 'response' => ['status' => 'success', 'period' => $res['data']]];
+        });
         echo json_encode($tx['ok'] ? $tx['result'] : ['status' => 'error', 'message' => $tx['message']]);
         exit;
     }

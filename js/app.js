@@ -43,6 +43,9 @@
 
     let events = [];
     let linkedCalendars = [];
+    var periodState = emptyPeriodState();
+    var periodPrediction = null;
+    var periodEditing = null; // first day of the entry being edited
     let currentView = 'week';
     let currentDate = new Date();
     let selectedColor = 'violet';
@@ -382,6 +385,7 @@ function initTimeSelects() {
         events = data.events || [];
         linkedCalendars = data.calendars || [];
         userSettings = data.settings || {};
+        periodState = data.period || emptyPeriodState();
         linkedCalendars.forEach(function(c) {
             if (c.visible === false) hiddenCalendars[c.id] = true;
             else delete hiddenCalendars[c.id];
@@ -529,7 +533,8 @@ function initTimeSelects() {
             var today = isToday(d);
             el.className = 'py-2 px-1 text-center text-sm week-day-header' + (today ? ' is-today font-semibold' : ' text-zinc-400');
             el.innerHTML = '<span class="block text-xs">' + DAY_NAMES[i] + '</span>' +
-                '<span class="block text-lg' + (today ? ' bg-violet-600 rounded-full w-8 h-8 leading-8 mx-auto' : '') + '">' + d.getDate() + '</span>';
+                '<span class="block text-lg' + (today ? ' bg-violet-600 rounded-full w-8 h-8 leading-8 mx-auto' : '') + '">' + d.getDate() + '</span>' +
+                periodMarks(formatDate(d));
         }
     }
 
@@ -718,7 +723,8 @@ html += '<div class="border-r border-zinc-800' + todayClass + '" data-drop-date=
         var now = new Date();
         var today = isToday(d);
         var dowName = DAY_NAMES[d.getDay() === 0 ? 6 : d.getDay() - 1];
-        headerEl.innerHTML = '<span class="' + (today ? 'text-emerald-400' : 'text-zinc-200') + '">' + dowName + ', ' + MONTH_NAMES[d.getMonth()] + ' ' + d.getDate() + ', ' + d.getFullYear() + '</span>';
+        headerEl.innerHTML = '<span class="' + (today ? 'text-emerald-400' : 'text-zinc-200') + '">' + dowName + ', ' + MONTH_NAMES[d.getMonth()] + ' ' + d.getDate() + ', ' + d.getFullYear() + '</span>' +
+            '<span class="inline-flex gap-1 ml-3 align-middle">' + periodMarks(dateStr) + '</span>';
 
         var allDayEvents = getFilteredEvents().filter(function(e) {
             if (isMultiDayEvent(e)) return dateStr >= e.date && dateStr <= e.end_date;
@@ -850,6 +856,8 @@ html += '<div class="border-r border-zinc-800' + todayClass + '" data-drop-date=
         html += '<span class="text-sm font-medium">' + dayLabel + '</span>';
         html += '<button onclick="navNext()" class="p-1.5 hover:bg-zinc-800 rounded-lg"><svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/></svg></button>';
         html += '</div>';
+        var marks = periodMarks(dateStr);
+        if (marks) html += '<div class="flex justify-center gap-1 py-1 border-b border-zinc-800">' + marks + '</div>';
 
         html += '<div class="flex flex-1 overflow-hidden">';
         html += '<div class="border-r border-zinc-800 shrink-0" style="width:40px">';
@@ -962,6 +970,7 @@ html += '<div class="border-r border-zinc-800' + todayClass + '" data-drop-date=
 
             html += '<div class="border-t border-r border-zinc-800 ' + (mobile ? 'p-0.5' : 'p-1.5') + ' month-day cursor-pointer' + todayClass2 + opacityClass + '" onclick="window._addAtDate(\'' + dateStr2 + '\')" data-drop-date="' + dateStr2 + '">';
             html += '<div class="' + (mobile ? 'text-xs' : 'text-sm') + ' font-medium mb-0.5">' + dayNum + '</div>';
+            html += periodMarks(dateStr2);
             dayEvents.slice(0, maxShow).forEach(function(evt) {
                 var color = COLOR_MAP[evt.color || TYPE_COLORS[evt.type]] || COLOR_MAP.violet;
                 var completedClass2 = evt.completed ? ' completed-event' : '';
@@ -1161,7 +1170,8 @@ function renderSidebarEvent(evt, isPast) {
             var isTod = isToday(new Date(y, m, day));
             var hasDot = !!eventDates[ds];
             var cls = isSel ? 'bg-violet-600 text-white font-semibold' : (isTod ? 'text-emerald-400 font-semibold ring-1 ring-emerald-500/50' : 'text-zinc-300 hover:bg-zinc-800');
-            html += '<button onclick="window._jumpToDate(\'' + ds + '\')" class="h-6 rounded-md relative flex items-center justify-center ' + cls + '">' +
+            var mark = periodMiniMark(ds);
+            html += '<button onclick="window._jumpToDate(\'' + ds + '\')" class="h-6 rounded-md relative flex items-center justify-center ' + cls + (mark ? ' pm-mini" style="--pm:' + mark.color + '" title="' + mark.title : '') + '">' +
                 day + (hasDot && !isSel ? '<span class="w-1 h-1 rounded-full bg-violet-400 absolute bottom-0.5"></span>' : '') + '</button>';
         }
         html += '</div>';
@@ -1169,6 +1179,7 @@ function renderSidebarEvent(evt, isPast) {
     }
 
     function renderAll() {
+        updatePeriodPrediction();
         renderNavTitle();
         if (currentView === 'day') renderDayView();
         else if (currentView === 'week') renderWeekView();
@@ -1177,6 +1188,7 @@ function renderSidebarEvent(evt, isPast) {
         renderSidebarCalendars();
         renderMiniMonth();
         renderSidebar();
+        renderPeriodCard();
     }
 
     function toggleAllDay() {
@@ -2078,6 +2090,7 @@ function renderSidebarEvent(evt, isPast) {
             { label: 'Switch to Week View', run: function() { closeCommandPalette(); setView('week'); } },
             { label: 'Switch to Month View', run: function() { closeCommandPalette(); setView('month'); } },
             { label: 'Switch to Agenda View', run: function() { closeCommandPalette(); setView('agenda'); } },
+            { label: 'Period & Fertility Tracker', run: function() { closeCommandPalette(); openPeriodModal(); } },
             { label: 'Open Settings & Feeds', run: function() { closeCommandPalette(); openSettingsModal(); } },
             { label: 'Import / Link Calendar', run: function() { closeCommandPalette(); openImportModal(); } }
         ];
@@ -2182,7 +2195,7 @@ function renderSidebarEvent(evt, isPast) {
             return;
         }
         if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'SELECT') {
-            if (e.key === 'Escape') { closeModal(); closeCommandPalette(); closeSettingsModal(); }
+            if (e.key === 'Escape') { closeModal(); closeCommandPalette(); closeSettingsModal(); closePeriodModal(); }
             return;
         }
 
@@ -2191,12 +2204,14 @@ function renderSidebarEvent(evt, isPast) {
         var kbModal = document.getElementById('keyboardHelpModal');
         var settingsModal = document.getElementById('settingsModal');
         var cmdModal = document.getElementById('commandPaletteModal');
+        var periodModal = document.getElementById('periodModal');
 
         if (e.key === 'Escape') {
             closeEventPopover();
             closeScopeModal();
             if (!cmdModal.classList.contains('hidden')) closeCommandPalette();
             else if (!settingsModal.classList.contains('hidden')) closeSettingsModal();
+            else if (!periodModal.classList.contains('hidden')) closePeriodModal();
             else if (!eventModal.classList.contains('hidden')) closeModal();
             else if (!importModal.classList.contains('hidden')) closeImportModal();
             else if (!kbModal.classList.contains('hidden')) closeKeyboardHelp();
@@ -2204,7 +2219,7 @@ function renderSidebarEvent(evt, isPast) {
             return;
         }
 
-        if (!eventModal.classList.contains('hidden') || !importModal.classList.contains('hidden') || !kbModal.classList.contains('hidden') || !document.getElementById('manageModal').classList.contains('hidden') || !settingsModal.classList.contains('hidden') || !cmdModal.classList.contains('hidden')) return;
+        if (!eventModal.classList.contains('hidden') || !importModal.classList.contains('hidden') || !kbModal.classList.contains('hidden') || !document.getElementById('manageModal').classList.contains('hidden') || !settingsModal.classList.contains('hidden') || !cmdModal.classList.contains('hidden') || !periodModal.classList.contains('hidden')) return;
 
         switch(e.key) {
             case 'n': case 'N': openAddModal(); e.preventDefault(); break;
@@ -2215,6 +2230,9 @@ function renderSidebarEvent(evt, isPast) {
             case 'w': case 'W': setView('week'); e.preventDefault(); break;
             case 'm': case 'M': setView('month'); e.preventDefault(); break;
             case 'a': case 'A': setView('agenda'); e.preventDefault(); break;
+            case 'p': case 'P':
+                if (e.ctrlKey || e.metaKey) break; // leave print alone
+                openPeriodModal(); e.preventDefault(); break;
             case '/': document.getElementById('searchInput').focus(); e.preventDefault(); break;
         }
     });
@@ -2384,6 +2402,311 @@ function renderSidebarEvent(evt, isPast) {
     document.getElementById('eventRecurrence').addEventListener('change', function() {
         toggleRecurrenceEnd(this.value);
     });
+
+    // ---- Period & fertility tracker. The rules live in js/period.js. ----
+
+    function emptyPeriodState() {
+        return { periods: [], settings: { cycle_length: 28, period_length: 5, show_on_calendar: true } };
+    }
+
+    function updatePeriodPrediction() {
+        periodPrediction = window.PlannerPeriod
+            ? window.PlannerPeriod.predict(periodState.periods, periodState.settings, formatDate(new Date()))
+            : null;
+    }
+
+    function periodInfo(dateStr) {
+        return periodPrediction ? window.PlannerPeriod.dayInfo(periodState.periods, periodPrediction, dateStr) : null;
+    }
+
+    function periodMarkList(info) {
+        var list = [];
+        if (!info) return list;
+        var p = info.period;
+        if (p) {
+            list.push({
+                cls: p.kind === 'logged' ? 'pm-period' : 'pm-guess',
+                color: '#e11d48',
+                long: p.kind === 'predicted' ? 'Period expected' : 'Period day ' + p.day,
+                short: 'Per'
+            });
+        }
+        var f = info.fertility;
+        if (f) {
+            var look = {
+                ovulation: { cls: 'pm-ovulation', color: '#22d3ee', long: 'Ovulation (est.)', short: 'Ovu' },
+                fertile: { cls: 'pm-fertile', color: '#0e7490', long: 'Fertile', short: 'Fert' },
+                low: { cls: 'pm-low', color: '#65a30d', long: 'Lower chance', short: 'Low' }
+            }[f.kind];
+            if (f.predicted) look.cls += ' pm-future';
+            list.push(look);
+        }
+        return list;
+    }
+
+    function periodMarks(dateStr) {
+        if (!periodState.settings.show_on_calendar) return '';
+        return periodMarkList(periodInfo(dateStr)).map(function(m) {
+            return '<span class="pm ' + m.cls + '" title="' + m.long + '"><span class="pm-long">' + m.long + '</span><span class="pm-short">' + m.short + '</span></span>';
+        }).join('');
+    }
+
+    function periodMiniMark(dateStr) {
+        if (!periodState.settings.show_on_calendar) return null;
+        var list = periodMarkList(periodInfo(dateStr));
+        if (!list.length) return null;
+        return { color: list[0].color, title: list.map(function(m) { return m.long; }).join(', ') };
+    }
+
+    function prettyDate(dateStr) {
+        var p = dateStr.split('-');
+        var d = new Date(+p[0], +p[1] - 1, +p[2]);
+        var year = d.getFullYear() === new Date().getFullYear() ? '' : ' ' + d.getFullYear();
+        return DAY_NAMES[(d.getDay() + 6) % 7] + ' ' + d.getDate() + ' ' + MONTH_NAMES[d.getMonth()].slice(0, 3) + year;
+    }
+
+    function dayCount(n) { return n + (n === 1 ? ' day' : ' days'); }
+
+    function periodStatusText(pr) {
+        var s = pr.status;
+        if (s.state === 'period') {
+            return 'Period day ' + s.day + (pr.current.estimated ? ', ends about ' : ', last day ') + prettyDate(pr.current.end);
+        }
+        if (s.state === 'waiting') return 'Next period in ' + dayCount(s.days);
+        if (s.state === 'due') return 'Period expected today';
+        return 'Period is ' + dayCount(s.days) + ' later than expected';
+    }
+
+    function periodTodayFertility() {
+        var info = periodInfo(formatDate(new Date()));
+        var kind = info && info.fertility ? info.fertility.kind : 'unknown';
+        return {
+            ovulation: { cls: 'pm-ovulation', text: 'Today: estimated ovulation, high chance of pregnancy' },
+            fertile: { cls: 'pm-fertile', text: 'Today: fertile window, high chance of pregnancy' },
+            low: { cls: 'pm-low', text: 'Today: lower chance of pregnancy, not zero' },
+            unknown: { cls: 'pm-unknown', text: 'Today: chance unknown, do not count on it' }
+        }[kind];
+    }
+
+    // The next estimated ovulation from today on, with its fertile window.
+    function periodNextOvulation(pr) {
+        var today = formatDate(new Date());
+        return pr.cycles.find(function(c) { return c.kind !== 'past' && c.ovulation >= today; }) || null;
+    }
+
+    function periodBlockerText(b) {
+        if (!b) return '';
+        if (b.reason === 'history') {
+            return 'Lower-chance days need ' + b.need + ' complete cycles (' + (b.need + 1) + ' logged first days). You have ' + b.have + '.';
+        }
+        if (b.reason === 'gap') {
+            return 'Lower-chance days are hidden: two logged first days are ' + b.days + ' days apart. Add any period that is missing.';
+        }
+        if (b.reason === 'range') {
+            return 'Lower-chance days are hidden: a recent cycle was ' + b.days + ' days, outside the ' + b.min + '\u2013' + b.max + ' days this method works with.';
+        }
+        if (b.reason === 'irregular') {
+            return 'Lower-chance days are hidden: your cycles differ by ' + b.spread + ' days, too irregular to estimate them.';
+        }
+        return 'Lower-chance days are hidden because the period is due or late. Log it when it starts; if it stays late, a pregnancy test can tell you why.';
+    }
+
+    function periodSummaryHtml(pr, compact) {
+        if (!pr) {
+            return '<p class="text-sm text-zinc-500">Log the first day of a period to see predictions.</p>';
+        }
+        var today = periodTodayFertility();
+        var ovu = periodNextOvulation(pr);
+        var row = function(label, value) {
+            return '<div class="flex justify-between gap-3 text-xs py-0.5"><span class="text-zinc-500">' + label + '</span><span class="text-zinc-200 text-right">' + value + '</span></div>';
+        };
+        var range = function(from, to) { return prettyDate(from) + ' \u2013 ' + prettyDate(to); };
+        var html = '<div class="text-sm font-medium text-zinc-100 mb-1">' + periodStatusText(pr) + '</div>' +
+            '<span class="pm ' + today.cls + '" style="white-space:normal">' + today.text + '</span>' +
+            row('Next period', range(pr.next.start, pr.next.end));
+        // The sidebar card stays short so the events under it keep their room.
+        if (ovu && !compact) html += row('Ovulation (est.)', prettyDate(ovu.ovulation));
+        if (ovu) html += row('Fertile', range(ovu.fertileFrom, ovu.fertileTo));
+        if (!compact) {
+            html += row('Cycle length', dayCount(pr.cycleLength) + (pr.cyclesUsed ? ' (from your history)' : ' (setting)')) +
+                row('Period length', dayCount(pr.periodLength) + (pr.lengthsUsed ? ' (from your history)' : ' (setting)'));
+            if (pr.lowBlocker) html += '<p class="text-xs text-zinc-400 mt-2">' + periodBlockerText(pr.lowBlocker) + '</p>';
+        }
+        return html;
+    }
+
+    function renderPeriodCard() {
+        var html = '<div class="flex items-center justify-between mb-1.5">' +
+            '<span class="text-[11px] font-semibold text-zinc-500 uppercase tracking-wider">Period &amp; fertility</span>' +
+            '<button onclick="openPeriodModal()" class="text-xs bg-zinc-800 hover:bg-zinc-700 px-2.5 py-1 rounded-full transition">' + (periodPrediction ? 'Open' : 'Log') + '</button></div>' +
+            (periodState.settings.show_on_calendar
+                ? periodSummaryHtml(periodPrediction, true)
+                : '<p class="text-xs text-zinc-500">Hidden. Press Open to see it.</p>');
+        ['periodCard', 'mobilePeriodCard'].forEach(function(id) {
+            var el = document.getElementById(id);
+            if (el) el.innerHTML = html;
+        });
+    }
+
+    function renderPeriodModal() {
+        var pr = periodPrediction;
+        document.getElementById('periodSummary').innerHTML = periodSummaryHtml(pr, false);
+
+        var upcoming = '';
+        if (pr) {
+            upcoming = '<h4 class="text-sm font-semibold text-zinc-200 mb-1">Coming periods</h4>';
+            var today = formatDate(new Date());
+            pr.upcoming.filter(function(u) { return u.end >= today; }).slice(0, 4).forEach(function(u) {
+                upcoming += '<div class="text-sm text-zinc-400 py-0.5">' + prettyDate(u.start) + ' – ' + prettyDate(u.end) + '</div>';
+            });
+        }
+        document.getElementById('periodUpcoming').innerHTML = upcoming;
+
+        var list = periodState.periods;
+        var history = list.length ? '<h4 class="text-sm font-semibold text-zinc-200 mb-1">History</h4>' : '';
+        for (var i = list.length - 1; i >= 0; i--) {
+            var p = list[i];
+            var gap = i > 0 ? window.PlannerPeriod.toDay(p.start) - window.PlannerPeriod.toDay(list[i - 1].start) : null;
+            history += '<div class="flex items-center gap-2 py-1.5 border-b border-zinc-800">' +
+                '<div class="flex-1 min-w-0"><div class="text-sm text-zinc-200">' + prettyDate(p.start) + (p.end ? ' – ' + prettyDate(p.end) : '') + '</div>' +
+                '<div class="text-xs text-zinc-500">' + (p.end ? '' : 'Last day not logged') + (!p.end && gap ? ' · ' : '') + (gap ? dayCount(gap) + ' after the previous one' : '') + '</div></div>' +
+                '<button data-period-edit="' + escHtml(p.start) + '" class="text-xs px-2.5 py-1 rounded-full bg-zinc-800 hover:bg-zinc-700">Edit</button>' +
+                '<button data-period-delete="' + escHtml(p.start) + '" class="text-xs px-2.5 py-1 rounded-full border border-red-800 text-red-400 hover:bg-red-900/30">Delete</button>' +
+                '</div>';
+        }
+        document.getElementById('periodHistory').innerHTML = history;
+    }
+
+    function setPeriodError(message) {
+        var el = document.getElementById('periodError');
+        el.textContent = message || '';
+        el.classList.toggle('hidden', !message);
+    }
+
+    function resetPeriodForm() {
+        periodEditing = null;
+        var today = formatDate(new Date());
+        var start = document.getElementById('periodStart');
+        var end = document.getElementById('periodEnd');
+        start.max = end.max = today;
+        start.value = today;
+        end.value = '';
+        document.getElementById('periodFormTitle').textContent = 'Log a period';
+        document.getElementById('periodCancelEdit').classList.add('hidden');
+        setPeriodError('');
+    }
+
+    function editPeriod(startDate) {
+        var p = periodState.periods.find(function(x) { return x.start === startDate; });
+        if (!p) return;
+        resetPeriodForm();
+        periodEditing = p.start;
+        document.getElementById('periodStart').value = p.start;
+        document.getElementById('periodEnd').value = p.end || '';
+        document.getElementById('periodFormTitle').textContent = 'Edit period';
+        document.getElementById('periodCancelEdit').classList.remove('hidden');
+        document.getElementById('periodStart').scrollIntoView({ block: 'center' });
+    }
+
+    function openPeriodModal() {
+        if (!document.getElementById('mobileSidebar').classList.contains('translate-x-full')) toggleMobileSidebar();
+        closeEventPopover();
+        updatePeriodPrediction();
+        resetPeriodForm();
+        var s = periodState.settings;
+        document.getElementById('periodCycleLength').value = s.cycle_length;
+        document.getElementById('periodPeriodLength').value = s.period_length;
+        document.getElementById('periodShow').checked = !!s.show_on_calendar;
+        renderPeriodModal();
+        document.getElementById('periodModal').classList.remove('hidden');
+    }
+
+    function closePeriodModal() {
+        document.getElementById('periodModal').classList.add('hidden');
+    }
+
+    // Returns true once the change is stored and drawn.
+    async function periodRequest(action, payload) {
+        var result;
+        if (window.isDemo) {
+            // Nothing is stored in demo mode; the server's validation is not repeated here.
+            var next = JSON.parse(JSON.stringify(periodState));
+            if (action === 'period_settings') {
+                Object.assign(next.settings, payload.settings);
+            } else {
+                var drop = action === 'period_delete' ? payload.start : (payload.original_start || payload.start);
+                next.periods = next.periods.filter(function(p) { return p.start !== drop; });
+                if (action === 'period_save') next.periods.push({ start: payload.start, end: payload.end || null });
+                next.periods = window.PlannerPeriod.sortPeriods(next.periods);
+            }
+            result = { status: 'success', period: next };
+        } else {
+            try {
+                result = await makeApiCall(action, payload);
+            } catch (e) {
+                result = { status: 'error', message: 'Could not save. Check the connection and reload.' };
+            }
+        }
+        if (result.status !== 'success') {
+            setPeriodError(result.message || 'Could not save.');
+            showToast(result.message || 'Could not save.');
+            return false;
+        }
+        periodState = result.period;
+        renderAll();
+        renderPeriodModal();
+        return true;
+    }
+
+    async function savePeriod() {
+        var start = document.getElementById('periodStart').value;
+        if (!start) { setPeriodError('Enter the first day of the period.'); return; }
+        var ok = await periodRequest('period_save', {
+            start: start,
+            end: document.getElementById('periodEnd').value,
+            original_start: periodEditing || ''
+        });
+        if (ok) { resetPeriodForm(); showToast('Period saved'); }
+    }
+
+    async function deletePeriod(startDate) {
+        if (!confirm('Delete the period starting ' + prettyDate(startDate) + '?')) return;
+        if (await periodRequest('period_delete', { start: startDate })) resetPeriodForm();
+    }
+
+    async function savePeriodSettings() {
+        var ok = await periodRequest('period_settings', { settings: {
+            cycle_length: Number(document.getElementById('periodCycleLength').value),
+            period_length: Number(document.getElementById('periodPeriodLength').value),
+            show_on_calendar: document.getElementById('periodShow').checked
+        } });
+        if (ok) { setPeriodError(''); showToast('Settings saved'); }
+    }
+
+    document.getElementById('periodHistory').addEventListener('click', function(e) {
+        var btn = e.target.closest('button');
+        if (!btn) return;
+        if (btn.dataset.periodEdit) editPeriod(btn.dataset.periodEdit);
+        else if (btn.dataset.periodDelete) deletePeriod(btn.dataset.periodDelete);
+    });
+    document.getElementById('periodModal').addEventListener('click', function(e) {
+        if (e.target === this) closePeriodModal();
+    });
+
+    // A tab or installed app left open overnight must not keep yesterday's status.
+    var drawnDay = formatDate(new Date());
+    document.addEventListener('visibilitychange', function() {
+        var day = formatDate(new Date());
+        if (document.hidden || day === drawnDay) return;
+        drawnDay = day;
+        renderAll();
+    });
+
+    window.openPeriodModal = openPeriodModal;
+    window.closePeriodModal = closePeriodModal;
+    window.resetPeriodForm = resetPeriodForm;
+    window.savePeriod = savePeriod;
+    window.savePeriodSettings = savePeriodSettings;
 
     async function init() {
         initTimeSelects();

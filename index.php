@@ -49,6 +49,22 @@ $displayName = htmlspecialchars($user['display_name']);
         @keyframes toastOut { from { transform: translateY(0); opacity: 1; } to { transform: translateY(20px); opacity: 0; } }
         .drag-over { outline: 2px dashed #8b5cf6 !important; outline-offset: -2px; }
         .dragging { opacity: 0.5 !important; }
+        /* Period & fertility marks. Solid = logged, dashed = estimate or forecast. */
+        .pm { display: block; border-radius: 4px; font-size: 10px; line-height: 14px; padding: 0 4px; margin-bottom: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; border: 1px solid transparent; }
+        .pm-period { background: #9f1239; color: #ffe4e6; }
+        .pm-guess { background: rgba(159, 18, 57, 0.25); color: #fda4af; border: 1px dashed #e11d48; }
+        .pm-fertile { background: rgba(14, 116, 144, 0.45); color: #a5f3fc; }
+        .pm-ovulation { background: #0e7490; color: #ecfeff; font-weight: 600; }
+        .pm-low { background: rgba(63, 98, 18, 0.35); color: #bef264; }
+        .pm.pm-future { background: transparent; border: 1px dashed #0891b2; color: #67e8f9; }
+        .pm-unknown { background: #27272a; color: #d4d4d8; border-color: #52525b; }
+        .pm-short { display: none; }
+        .pm-mini::before { content: ''; position: absolute; top: 1px; left: 5px; right: 5px; height: 3px; border-radius: 2px; background: var(--pm); }
+        @media (max-width: 768px) {
+            .pm { font-size: 9px; line-height: 12px; padding: 0 2px; text-align: center; }
+            #monthView .pm-long { display: none; }
+            #monthView .pm-short { display: inline; }
+        }
         .kbd { display: inline-block; padding: 1px 5px; font-size: 10px; font-family: monospace; background: #27272a; border: 1px solid #3f3f46; border-radius: 4px; color: #a1a1aa; }
         .drag-handle { cursor: grab; }
         .resize-handle { cursor: row-resize; position: absolute; bottom: 0; left: 0; right: 0; height: 6px; }
@@ -227,6 +243,7 @@ $displayName = htmlspecialchars($user['display_name']);
                     </div>
                 </div>
                 <div id="sidebarCalendars" class="px-4 py-2.5 border-b border-zinc-800 space-y-1.5"></div>
+                <div id="periodCard" class="px-4 py-3 border-b border-zinc-800"></div>
                 <div id="miniMonth" class="px-4 py-3 border-b border-zinc-800"></div>
                 <div id="sidebarEvents" class="flex-1 overflow-y-auto scrollbar-thin p-4 space-y-2">
                 </div>
@@ -449,6 +466,7 @@ $displayName = htmlspecialchars($user['display_name']);
                 <div class="flex justify-between"><span>Week view</span><span class="kbd">W</span></div>
                 <div class="flex justify-between"><span>Month view</span><span class="kbd">M</span></div>
                 <div class="flex justify-between"><span>Agenda view</span><span class="kbd">A</span></div>
+                <div class="flex justify-between"><span>Period &amp; fertility</span><span class="kbd">P</span></div>
                 <div class="flex justify-between"><span>Focus search</span><span class="kbd">/</span></div>
                 <div class="flex justify-between"><span>Close modal</span><span class="kbd">Esc</span></div>
             </div>
@@ -565,6 +583,63 @@ $displayName = htmlspecialchars($user['display_name']);
         </div>
     </div>
 
+    <!-- Period & Fertility Modal -->
+    <div id="periodModal" class="hidden fixed inset-0 bg-black/80 flex items-center justify-center z-50 p-4 modal-backdrop no-print">
+        <div class="bg-zinc-900 rounded-3xl w-full max-w-lg p-6 md:p-8 modal-content max-h-[90vh] overflow-y-auto scrollbar-thin">
+            <div class="flex justify-between items-center mb-4">
+                <h3 class="text-xl md:text-2xl font-bold">Period &amp; fertility</h3>
+                <button onclick="closePeriodModal()" class="p-2 hover:bg-zinc-800 rounded-lg" aria-label="Close">
+                    <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
+                </button>
+            </div>
+            <div class="rounded-2xl border border-amber-700 bg-amber-950/40 text-amber-200 text-xs leading-relaxed p-3 mb-4">
+                <strong>No day is guaranteed safe.</strong> These are estimates from dates alone, and ovulation can come early or late. &ldquo;Lower chance&rdquo; days can still lead to pregnancy. This is much less reliable than condoms or other contraception, does not protect against STIs, and does not apply on hormonal contraception, after emergency contraception, after birth, while breastfeeding or near menopause.
+            </div>
+            <div id="periodSummary" class="mb-5"></div>
+
+            <div class="border-t border-zinc-800 pt-4">
+                <h4 id="periodFormTitle" class="text-sm font-semibold text-zinc-200 mb-2">Log a period</h4>
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                        <label for="periodStart" class="block text-sm text-zinc-400 mb-1">First day</label>
+                        <input id="periodStart" type="date" class="w-full bg-zinc-800 border border-zinc-700 rounded-2xl px-4 py-3 focus:outline-none focus:border-violet-500 transition">
+                    </div>
+                    <div>
+                        <label for="periodEnd" class="block text-sm text-zinc-400 mb-1">Last day <span class="text-zinc-600">(optional)</span></label>
+                        <input id="periodEnd" type="date" class="w-full bg-zinc-800 border border-zinc-700 rounded-2xl px-4 py-3 focus:outline-none focus:border-violet-500 transition">
+                    </div>
+                </div>
+                <p id="periodError" class="hidden mt-2 text-sm text-red-400" role="alert"></p>
+                <div class="mt-3 flex gap-2">
+                    <button id="periodCancelEdit" onclick="resetPeriodForm()" class="hidden px-4 py-3 rounded-2xl border border-zinc-700 hover:bg-zinc-800 transition">Cancel edit</button>
+                    <button id="periodSaveBtn" onclick="savePeriod()" class="flex-1 py-3 bg-violet-600 hover:bg-violet-500 rounded-2xl font-semibold transition">Save</button>
+                </div>
+            </div>
+
+            <div id="periodUpcoming" class="mt-5"></div>
+            <div id="periodHistory" class="mt-5"></div>
+
+            <div class="border-t border-zinc-800 mt-5 pt-4">
+                <h4 class="text-sm font-semibold text-zinc-200 mb-1">Settings</h4>
+                <p class="text-xs text-zinc-500 mb-3">The lengths are only used until your logged dates can replace them.</p>
+                <div class="grid grid-cols-2 gap-3">
+                    <div>
+                        <label for="periodCycleLength" class="block text-sm text-zinc-400 mb-1">Cycle (days)</label>
+                        <input id="periodCycleLength" type="number" min="15" max="60" class="w-full bg-zinc-800 border border-zinc-700 rounded-2xl px-4 py-2.5 focus:outline-none focus:border-violet-500">
+                    </div>
+                    <div>
+                        <label for="periodPeriodLength" class="block text-sm text-zinc-400 mb-1">Period (days)</label>
+                        <input id="periodPeriodLength" type="number" min="1" max="14" class="w-full bg-zinc-800 border border-zinc-700 rounded-2xl px-4 py-2.5 focus:outline-none focus:border-violet-500">
+                    </div>
+                </div>
+                <label class="flex items-center gap-3 mt-3 text-sm text-zinc-300">
+                    <input id="periodShow" type="checkbox" class="w-4 h-4 accent-violet-500"> Show on the calendar and sidebar
+                </label>
+                <button onclick="savePeriodSettings()" class="mt-3 w-full py-2.5 rounded-2xl bg-zinc-800 hover:bg-zinc-700 text-sm font-medium transition">Save settings</button>
+            </div>
+        </div>
+    </div>
+
     <!-- Command Palette Modal -->
     <div id="commandPaletteModal" class="hidden fixed inset-0 bg-black/80 flex items-start justify-center z-50 pt-20 p-4 modal-backdrop">
         <div class="bg-zinc-900 border border-zinc-700 rounded-3xl w-full max-w-lg overflow-hidden shadow-2xl modal-content">
@@ -587,6 +662,7 @@ $displayName = htmlspecialchars($user['display_name']);
                 <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
             </button>
         </div>
+        <div id="mobilePeriodCard" class="px-4 py-3 border-b border-zinc-800"></div>
         <div id="mobileSidebarEvents" class="p-4 space-y-2"></div>
     </div>
 
@@ -606,6 +682,7 @@ $displayName = htmlspecialchars($user['display_name']);
           // Versioning by mtime makes that pairing impossible. ?>
     <script src="js/maps.js?v=<?= filemtime(__DIR__ . '/js/maps.js') ?>"></script>
     <script src="js/layout.js?v=<?= filemtime(__DIR__ . '/js/layout.js') ?>"></script>
+    <script src="js/period.js?v=<?= filemtime(__DIR__ . '/js/period.js') ?>"></script>
     <script src="js/app.js?v=<?= filemtime(__DIR__ . '/js/app.js') ?>"></script>
     <script>
         if ('serviceWorker' in navigator) {
