@@ -448,6 +448,14 @@ $parsed = parseIcs($ics);
 assert_eq($parsed[0]['location'], $addr, 'Round trip is lossless');
 
 // ============================================================
+echo "\nTest 34b: SUMMARY and DESCRIPTION are unescaped\n";
+$ics = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:esc1\r\nDTSTART;VALUE=DATE:20261208\r\nSUMMARY:Japan\\, Osaka\\; trip\r\nDESCRIPTION:Line one\\nLine\\, two\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+$parsed = parseIcs($ics);
+assert_eq($parsed[0]['title'], 'Japan, Osaka; trip', 'Escaped comma and semicolon in SUMMARY are decoded');
+assert_eq($parsed[0]['description'], 'Line one Line, two', 'DESCRIPTION is decoded, newline becomes a space');
+$round = parseIcs(generateICS([['id' => 'r1', 'title' => 'A, B; C: D', 'description' => 'x, y', 'date' => '2026-12-08', 'all_day' => true, 'type' => 'task']]));
+assert_eq($round[0]['title'], 'A, B; C: D', 'A title survives an export/import round trip');
+
 echo "\nTest 35: icsUnescapeText\n";
 assert_eq(icsUnescapeText('A\\nB'), 'A B', 'An escaped newline becomes a space');
 assert_eq(icsUnescapeText('C:\\\\path\\nx'), 'C:\\path x', 'An escaped backslash is not re-read as the next escape');

@@ -18,6 +18,11 @@
     const END_HOUR = 24;
     const SLOT_HEIGHT = 48;
     const MOBILE_SLOT_HEIGHT = 40;
+    // Week view all-day rows: py-1 (8px) + 1px border + one 22px chip (text-xs line 16 + py-0.5 4 + mb-0.5 2) per item
+    const ALLDAY_CHIP_HEIGHT = 22;
+    function allDayRowHeight(items, minHeight) {
+        return Math.max(minHeight, 9 + items * ALLDAY_CHIP_HEIGHT);
+    }
     const RECURRENCE_LABELS = { none: 'Does not repeat', daily: 'Daily', weekly: 'Weekly', monthly: 'Monthly', yearly: 'Yearly' };
     const DAY_ABBR = { SU: 'Sun', MO: 'Mon', TU: 'Tue', WE: 'Wed', TH: 'Thu', FR: 'Fri', SA: 'Sat' };
     var userSettings = {};
@@ -607,22 +612,33 @@ function initTimeSelects() {
             });
         });
 
+        // Every column's multi-day and all-day rows get the week's tallest height, so the hour
+        // grids below line up with the time labels (a day with 3 all-day items used to push its
+        // whole grid down by two rows).
+        var maxMulti = 0, maxAllday = 0;
+        weekDates.forEach(function(ds) {
+            var m = multiDayEvents.filter(function(evt) { return ds >= evt.date && ds <= evt.end_date; }).length;
+            var a = singleDayByDate[ds].filter(function(e) { return e.all_day; }).length;
+            if (m > maxMulti) maxMulti = m;
+            if (a > maxAllday) maxAllday = a;
+        });
+        var hasAnyAllday = maxAllday > 0;
+        var multiRowStyle = 'height:' + allDayRowHeight(maxMulti, 28) + 'px';
+        var alldayRowStyle = 'height:' + allDayRowHeight(maxAllday, 24) + 'px';
+
         var html = '<div class="grid grid-cols-8 relative">';
 
         html += '<div class="border-r border-zinc-800">';
         if (multiDayEvents.length > 0) {
-            html += '<div class="min-h-[28px] text-xs text-zinc-500 text-right pr-2 pt-1">All day</div>';
+            html += '<div class="border-b border-transparent text-xs text-zinc-500 text-right pr-2 pt-1" style="' + multiRowStyle + '">All day</div>';
         }
-        var hasAnyAllday = Object.values(singleDayByDate).some(function(evts) { return evts.some(function(e) { return e.all_day; }); });
-        if (hasAnyAllday && multiDayEvents.length === 0) {
-            html += '<div class="min-h-[24px] text-xs text-zinc-500 text-right pr-2 pt-1">All day</div>';
-        } else if (hasAnyAllday) {
-            html += '<div class="min-h-[24px]"></div>';
+        if (hasAnyAllday) {
+            html += '<div class="border-b border-transparent text-xs text-zinc-500 text-right pr-2 pt-1" style="' + alldayRowStyle + '">' + (multiDayEvents.length === 0 ? 'All day' : '') + '</div>';
         }
         for (var h = START_HOUR; h < END_HOUR; h++) {
             var secH = userSettings.secondary_timezone ? formatSecondaryHour(h, userSettings.secondary_timezone) : '';
             var nightCls = (h < 6 || h >= 22) ? ' text-zinc-600' : ' text-zinc-500';
-            html += '<div class="h-[' + SLOT_HEIGHT + 'px] text-xs text-right pr-2 pt-1' + nightCls + '">' +
+            html += '<div class="text-xs text-right pr-2 pt-1' + nightCls + '" style="height:' + SLOT_HEIGHT + 'px">' +
                 (secH ? '<span class="text-[10px] text-zinc-600 mr-1">' + secH + '</span>' : '') +
                 (h < 10 ? '0' : '') + h + ':00</div>';
         }
@@ -636,7 +652,7 @@ function initTimeSelects() {
 html += '<div class="border-r border-zinc-800' + todayClass + '" data-drop-date="' + dateStr + '">';
 
             if (multiDayEvents.length > 0) {
-                html += '<div class="border-b border-zinc-800/50 px-1 py-1 min-h-[28px]">';
+                html += '<div class="border-b border-zinc-800/50 px-1 py-1 overflow-hidden" style="' + multiRowStyle + '">';
                 multiDayEvents.forEach(function(evt) {
                     if (dateStr < evt.date || dateStr > evt.end_date) return;
                     var color = COLOR_MAP[evt.color || TYPE_COLORS[evt.type]] || COLOR_MAP.violet;
@@ -664,8 +680,8 @@ html += '<div class="border-r border-zinc-800' + todayClass + '" data-drop-date=
 
             var dayEvents = singleDayByDate[dateStr];
             var alldayEvents = dayEvents.filter(function(e) { return e.all_day; });
-            if (alldayEvents.length > 0) {
-                html += '<div class="border-b border-zinc-800/50 px-1 py-1 min-h-[24px]">';
+            if (hasAnyAllday) {
+                html += '<div class="border-b border-zinc-800/50 px-1 py-1 overflow-hidden" style="' + alldayRowStyle + '">';
                 alldayEvents.forEach(function(evt) {
                     var color = COLOR_MAP[evt.color || TYPE_COLORS[evt.type]] || COLOR_MAP.violet;
                     var completedClass = evt.completed ? ' completed-event' : '';
@@ -683,7 +699,7 @@ html += '<div class="border-r border-zinc-800' + todayClass + '" data-drop-date=
 
             for (var h2 = START_HOUR; h2 < END_HOUR; h2++) {
                 var isNowLine = isToday(d) && now.getHours() === h2;
-                html += '<div class="h-[' + SLOT_HEIGHT + 'px] border-t border-zinc-800/50 time-slot relative cursor-pointer" data-date="' + dateStr + '" data-hour="' + h2 + '" onclick="window._addAtSlot(this)">';
+                html += '<div class="border-t border-zinc-800/50 time-slot relative cursor-pointer" style="height:' + SLOT_HEIGHT + 'px" data-date="' + dateStr + '" data-hour="' + h2 + '" onclick="window._addAtSlot(this)">';
                 if (isNowLine) {
                     var mins = now.getMinutes();
                     html += '<div class="absolute left-0 right-0 z-10" style="top:' + (mins/60*SLOT_HEIGHT) + 'px"><div class="h-px bg-red-500 w-full"></div><div class="w-2 h-2 rounded-full bg-red-500 absolute -left-1 -top-1"></div></div>';
@@ -751,7 +767,7 @@ html += '<div class="border-r border-zinc-800' + todayClass + '" data-drop-date=
         html += '<div class="w-16 border-r border-zinc-800 shrink-0">';
         for (var h = START_HOUR; h < END_HOUR; h++) {
             var secH = userSettings.secondary_timezone ? formatSecondaryHour(h, userSettings.secondary_timezone) : '';
-            html += '<div class="h-[' + SLOT_HEIGHT + 'px] text-xs text-zinc-500 text-right pr-2 pt-1">' +
+            html += '<div class="text-xs text-zinc-500 text-right pr-2 pt-1" style="height:' + SLOT_HEIGHT + 'px">' +
                 (secH ? '<span class="text-[10px] text-zinc-600 mr-1">' + secH + '</span>' : '') +
                 (h < 10 ? '0' : '') + h + ':00</div>';
         }
@@ -760,7 +776,7 @@ html += '<div class="border-r border-zinc-800' + todayClass + '" data-drop-date=
         html += '<div class="flex-1 relative" data-drop-date="' + dateStr + '">';
         for (var h2 = START_HOUR; h2 < END_HOUR; h2++) {
             var isNowLine = today && now.getHours() === h2;
-            html += '<div class="h-[' + SLOT_HEIGHT + 'px] border-t border-zinc-800/50 time-slot relative cursor-pointer" data-date="' + dateStr + '" data-hour="' + h2 + '" onclick="window._addAtSlot(this)">';
+            html += '<div class="border-t border-zinc-800/50 time-slot relative cursor-pointer" style="height:' + SLOT_HEIGHT + 'px" data-date="' + dateStr + '" data-hour="' + h2 + '" onclick="window._addAtSlot(this)">';
             if (isNowLine) {
                 var mins = now.getMinutes();
                 html += '<div class="absolute left-0 right-0 z-10" style="top:' + (mins/60*SLOT_HEIGHT) + 'px"><div class="h-px bg-red-500 w-full"></div><div class="w-2 h-2 rounded-full bg-red-500 absolute -left-1 -top-1"></div></div>';
@@ -842,9 +858,10 @@ html += '<div class="border-r border-zinc-800' + todayClass + '" data-drop-date=
         var now = new Date();
         var dayLabel = DAY_NAMES[d.getDay() === 0 ? 6 : d.getDay() - 1] + ' ' + MONTH_NAMES[d.getMonth()] + ' ' + d.getDate();
 
-        var allEvents = getFilteredEvents().filter(function(e) { return e.date === dateStr; });
-        var multiDayEvents = allEvents.filter(function(e) { return isMultiDayEvent(e); });
-        var dayEvents = allEvents.filter(function(e) { return !isMultiDayEvent(e); });
+        var filtered = getFilteredEvents();
+        // A multi-day event shows on every day it covers (it used to show on its first day only)
+        var multiDayEvents = filtered.filter(function(e) { return isMultiDayEvent(e) && dateStr >= e.date && dateStr <= e.end_date; });
+        var dayEvents = filtered.filter(function(e) { return e.date === dateStr && !isMultiDayEvent(e); });
         var alldayEvents = dayEvents.filter(function(e) { return e.all_day; });
         var timedEvents = dayEvents.filter(function(e) { return !e.all_day && !isMultiDayEvent(e); });
 
@@ -859,10 +876,30 @@ html += '<div class="border-r border-zinc-800' + todayClass + '" data-drop-date=
         var marks = periodMarks(dateStr);
         if (marks) html += '<div class="flex justify-center gap-1 py-1 border-b border-zinc-800">' + marks + '</div>';
 
+        var listEvents = multiDayEvents.concat(alldayEvents);
+        if (listEvents.length > 0) {
+            // Above the hour grid and sticky: below an 18-hour grid nobody scrolled down to it
+            html += '<div class="sticky top-0 z-20 bg-zinc-950 border-b border-zinc-800 px-3 py-2 space-y-1 overflow-y-auto" style="max-height:30vh">';
+            listEvents.forEach(function(evt) {
+                var color = COLOR_MAP[evt.color || TYPE_COLORS[evt.type]] || COLOR_MAP.violet;
+                var completedClass = evt.completed ? ' completed-event' : '';
+                var timeLabel = evt.all_day ? 'All day' : (evt.start_time ? formatTime(evt.start_time) : '') + (evt.end_time ? ' \u2013 ' + formatTime(evt.end_time) : '');
+                html += '<div class="cal-event text-sm px-3 py-2 rounded-lg cursor-pointer' + completedClass + '" ' +
+                    'style="background:' + color.bg + ';color:' + color.text + ';border-left:3px solid ' + color.border + ';" ' +
+                    'draggable="true" data-event-id="' + evt.id + '" ' +
+                    'onclick="window._editEvent(\'' + evt.id + '\')">' +
+                    TYPE_ICONS[evt.type] + ' <span class="evt-title">' + escHtml(evt.title) + '</span>' +
+                    (timeLabel ? ' <span class="text-zinc-400 text-xs">' + timeLabel + '</span>' : '') +
+                    (evt.completed ? ' ✓' : '') +
+                    '</div>';
+            });
+            html += '</div>';
+        }
+
         html += '<div class="flex flex-1 overflow-hidden">';
         html += '<div class="border-r border-zinc-800 shrink-0" style="width:40px">';
         for (var h = START_HOUR; h < END_HOUR; h++) {
-            html += '<div class="text-xs text-zinc-500 text-right pr-1" style="height:' + SH + 'px;line-height:' + SH + 'px">' + (h < 10 ? '0' : '') + h + '</div>';
+            html += '<div class="text-xs text-zinc-500 text-right pr-1 pt-0.5" style="height:' + SH + 'px">' + (h < 10 ? '0' : '') + h + '</div>';
         }
         html += '</div>';
 
@@ -884,35 +921,18 @@ html += '<div class="border-r border-zinc-800' + todayClass + '" data-drop-date=
 
         html += '</div></div>';
 
-        var listEvents = multiDayEvents.concat(alldayEvents);
-        if (listEvents.length > 0) {
-            html += '<div class="border-t border-zinc-800 px-3 py-2 space-y-1">';
-            listEvents.forEach(function(evt) {
-                var color = COLOR_MAP[evt.color || TYPE_COLORS[evt.type]] || COLOR_MAP.violet;
-                var completedClass = evt.completed ? ' completed-event' : '';
-                var timeLabel = evt.all_day ? 'All day' : (evt.start_time ? formatTime(evt.start_time) : '') + (evt.end_time ? ' \u2013 ' + formatTime(evt.end_time) : '');
-                html += '<div class="cal-event text-sm px-3 py-2 rounded-lg cursor-pointer' + completedClass + '" ' +
-                    'style="background:' + color.bg + ';color:' + color.text + ';border-left:3px solid ' + color.border + ';" ' +
-                    'draggable="true" data-event-id="' + evt.id + '" ' +
-                    'onclick="window._editEvent(\'' + evt.id + '\')">' +
-                    TYPE_ICONS[evt.type] + ' <span class="evt-title">' + escHtml(evt.title) + '</span>' +
-                    (timeLabel ? ' <span class="text-zinc-400 text-xs">' + timeLabel + '</span>' : '') +
-                    (evt.completed ? ' ✓' : '') +
-                    '</div>';
-            });
-            html += '</div>';
-        }
-
         grid.innerHTML = html;
         grid.className = 'flex-1 overflow-y-auto scrollbar-thin';
         setupDragDrop();
 
         var nowHour = now.getHours();
-        if (isToday(d) && nowHour >= START_HOUR && nowHour <= END_HOUR) {
-            grid.scrollTop = Math.max(0, (nowHour - START_HOUR - 1) * SH);
-        } else {
-            grid.scrollTop = (8 - START_HOUR) * SH;
-        }
+        var firstSlot = grid.querySelector('.time-slot');
+        var sticky = grid.querySelector('.sticky');
+        // The grid starts below the day header and the all-day list; keep the sticky list's height clear
+        var base = firstSlot ? firstSlot.getBoundingClientRect().top - grid.getBoundingClientRect().top + grid.scrollTop : 0;
+        var clear = sticky ? sticky.getBoundingClientRect().height : 0;
+        var targetHour = (isToday(d) && nowHour >= START_HOUR && nowHour <= END_HOUR) ? nowHour - 1 : 8;
+        grid.scrollTop = Math.max(0, base - clear + (targetHour - START_HOUR) * SH);
     }
 
     function renderMonthView() {

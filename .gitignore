@@ -8,3 +8,5 @@ data/*.log
 
 # .htaccess in data dir
 data/.htaccess
+# Build tooling
+node_modules/

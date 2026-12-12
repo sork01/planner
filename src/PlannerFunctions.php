@@ -480,14 +480,14 @@ function parseIcs($icsData, $importSource = null) {
                 }
                 continue;
             }
+            // RFC 5545 TEXT values escape , ; \ and newlines. SUMMARY and DESCRIPTION used to
+            // keep the backslashes, so an imported "Japan\, trip" showed as "Japan\,".
             if ($propUpper === 'SUMMARY') {
-                $current['title'] = rtrim(str_replace(['\\n', '\\N', "\r\n", "\n", "\r"], ' ', $val));
+                $current['title'] = icsUnescapeText($val);
             } elseif ($propUpper === 'DESCRIPTION') {
-                $current['description'] = rtrim(str_replace(['\\n', '\\N', "\r\n", "\n", "\r"], ' ', $val));
+                $current['description'] = icsUnescapeText($val);
             } elseif ($propUpper === 'LOCATION') {
-                // Unlike SUMMARY and DESCRIPTION this one is unescaped, because it
-                // becomes a map query: a feed writes an address as
-                // "Street 1\, 12345 City" and those backslashes would be searched for.
+                // Also a map query: "Street 1\, 12345 City" must not search for backslashes.
                 $current['location'] = icsUnescapeText($val);
             } elseif ($propUpper === 'DTSTART') {
                 $isDateOnly = stripos($propPart, 'VALUE=DATE') !== false;

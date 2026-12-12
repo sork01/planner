@@ -1,5 +1,5 @@
-const CACHE_NAME = 'planner-v1';
-const SHELL_URLS = ['./', './favicon.svg', './manifest.json'];
+const CACHE_NAME = 'planner-v2';
+const SHELL_URLS = ['./', './favicon.svg', './manifest.webmanifest'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
