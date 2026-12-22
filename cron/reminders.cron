@@ -1,2 +1,2 @@
-# Send Planner Gotify reminders every minute
-* * * * * www-data php /var/www/html/planner/cron/send_reminders.php >/dev/null 2>&1
+# Planner push reminders, every minute (add to the server user's crontab)
+* * * * * docker exec -u www-data php8site php /var/www/planner/cron/send_reminders.php >/dev/null 2>&1

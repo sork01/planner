@@ -546,6 +546,26 @@ assert_eq($readBack['events'][0]['title'], 'Locked', 'Data persisted atomically'
 @unlink($tmpJson);
 @unlink($tmpJson . '.lock');
 
+echo "\nTest 41: dueReminders\n";
+date_default_timezone_set('Europe/Berlin');
+$at = fn($t) => strtotime('2026-12-22 ' . $t);
+$cal = ['settings' => ['gotify_enabled' => true], 'events' => [
+    ['id' => 'a', 'title' => 'Dentist', 'date' => '2026-12-22', 'start_time' => '14:00', 'location' => 'Solna'],
+    ['id' => 'b', 'title' => 'Early', 'date' => '2026-12-22', 'start_time' => '14:00', 'reminder_minutes' => 60],
+    ['id' => 'c', 'title' => 'Never', 'date' => '2026-12-22', 'start_time' => '14:00', 'reminder_minutes' => -1],
+    ['id' => 'd', 'title' => 'Done', 'date' => '2026-12-22', 'start_time' => '14:00', 'completed' => true],
+    ['id' => 'e', 'title' => 'All day', 'date' => '2026-12-22', 'start_time' => '14:00', 'all_day' => true],
+]];
+$titles = fn($now, $sent = [], $c = null) => array_column(dueReminders($c ?? $cal, $sent, $now), 'title');
+assert_eq($titles($at('12:59')), [], 'Nothing is due yet');
+assert_eq($titles($at('13:00')), ['Early'], 'An event\'s own lead time wins over the default');
+assert_eq($titles($at('13:45')), ['Dentist', 'Early'], 'Default is 15 minutes; never, done and all-day are skipped');
+assert_eq($titles($at('14:01')), [], 'Not after the start');
+$first = dueReminders($cal, [], $at('13:45'))[0];
+assert_eq($first['message'], 'Starting at 14:00 · Solna', 'Time and place in the message');
+assert_eq($titles($at('13:46'), [$first['key'] => 1]), ['Early'], 'A sent reminder is not repeated');
+assert_eq($titles($at('13:45'), [], ['settings' => [], 'events' => $cal['events']]), [], 'Off unless switched on');
+
 // ============================================================
 $total = $passed + $failed;
 echo "\n" . str_repeat('=', 50) . "\n";

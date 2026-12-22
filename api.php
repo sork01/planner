@@ -105,12 +105,8 @@ if ($method === 'GET') {
         return $c;
     }, $data['calendars'] ?? []);
     $settings = $data['settings'] ?? [];
-    if (!empty($settings['gotify_token'])) {
-        $settings['has_gotify_token'] = true;
-        $settings['gotify_token'] = '••••••••';
-    } else {
-        $settings['has_gotify_token'] = false;
-    }
+    unset($settings['gotify_url'], $settings['gotify_token']);   // left over from the old per-user set-up
+    $settings['push_available'] = in_array($username, REMINDER_PUSH_USERS, true);
     $data['settings'] = $settings;
     $period = withLockedData($periodFile, fn($d) => ['save' => false, 'data' => $d]);
     // null (not an empty history) when it could not be read.
@@ -525,25 +521,17 @@ if ($method === 'POST') {
     if ($action === 'update_settings') {
         $incoming = $input['settings'] ?? [];
         if (!is_array($incoming)) $incoming = [];
-        $tx = withLockedData($dataFile, function ($data) use ($incoming) {
+        $tx = withLockedData($dataFile, function ($data) use ($incoming, $username) {
             $settings = $data['settings'] ?? [];
-            $allowedKeys = ['secondary_timezone', 'default_reminder_minutes', 'gotify_enabled', 'gotify_url', 'local_calendar_visible'];
+            $allowedKeys = ['secondary_timezone', 'default_reminder_minutes', 'gotify_enabled', 'local_calendar_visible'];
             foreach ($allowedKeys as $k) {
                 if (array_key_exists($k, $incoming)) {
                     $settings[$k] = $incoming[$k];
                 }
             }
-            if (!empty($incoming['gotify_token']) && $incoming['gotify_token'] !== '••••••••') {
-                $settings['gotify_token'] = trim((string)$incoming['gotify_token']);
-            }
+            unset($settings['gotify_url'], $settings['gotify_token']);
             $data['settings'] = $settings;
-            $pub = $settings;
-            if (!empty($pub['gotify_token'])) {
-                $pub['has_gotify_token'] = true;
-                $pub['gotify_token'] = '••••••••';
-            } else {
-                $pub['has_gotify_token'] = false;
-            }
+            $pub = $settings + ['push_available' => in_array($username, REMINDER_PUSH_USERS, true)];
             return ['save' => true, 'data' => $data, 'response' => ['status' => 'success', 'settings' => $pub]];
         });
         echo json_encode($tx['ok'] ? $tx['result'] : ['status' => 'error', 'message' => $tx['message']]);

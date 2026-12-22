@@ -708,3 +708,32 @@ function findCalendar($calendars, $id) {
     }
     return null;
 }
+
+/**
+ * The reminders to push now: [['key' =>, 'title' =>, 'message' =>], ...]. A reminder is due from its
+ * lead time until the event starts, once per occurrence and lead time ($sent holds the keys already sent).
+ */
+function dueReminders(array $data, array $sent, int $now): array
+{
+    $settings = $data['settings'] ?? [];
+    if (empty($settings['gotify_enabled'])) return [];
+    $isSet = fn($v) => $v !== null && $v !== '';
+    $default = $isSet($settings['default_reminder_minutes'] ?? null) ? (int)$settings['default_reminder_minutes'] : 15;
+
+    $due = [];
+    foreach (expandRecurrence($data['events'] ?? []) as $evt) {
+        if (!empty($evt['all_day']) || empty($evt['start_time']) || !empty($evt['completed'])) continue;
+        $mins = $isSet($evt['reminder_minutes'] ?? null) ? (int)$evt['reminder_minutes'] : $default;
+        if ($mins < 0) continue;
+        $start = strtotime($evt['date'] . ' ' . $evt['start_time']);
+        if (!$start || $now < $start - $mins * 60 || $now > $start) continue;
+        $key = ($evt['id'] ?? '') . '@' . $evt['date'] . 'T' . $evt['start_time'] . '#' . $mins;
+        if (isset($sent[$key])) continue;
+        $due[] = [
+            'key' => $key,
+            'title' => (string)($evt['title'] ?? 'Event'),
+            'message' => 'Starting at ' . $evt['start_time'] . (!empty($evt['location']) ? ' · ' . $evt['location'] : ''),
+        ];
+    }
+    return $due;
+}

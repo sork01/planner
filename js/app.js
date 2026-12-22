@@ -2043,8 +2043,8 @@ function renderSidebarEvent(evt, isPast) {
         document.getElementById('settingSecondaryTz').value = userSettings.secondary_timezone || '';
         document.getElementById('settingDefaultReminder').value = userSettings.default_reminder_minutes !== undefined ? String(userSettings.default_reminder_minutes) : '15';
         document.getElementById('settingGotifyEnabled').checked = !!userSettings.gotify_enabled;
-        document.getElementById('settingGotifyUrl').value = userSettings.gotify_url || '';
-        document.getElementById('settingGotifyToken').value = userSettings.gotify_token || '';
+        // Only the server owner's phone can be reached, so nobody else is offered the switch.
+        document.getElementById('settingPushRow').classList.toggle('hidden', !userSettings.push_available);
         document.getElementById('settingsModal').classList.remove('hidden');
         if (!window.isDemo) {
             var res = await makeApiCall('get_feed_token', {});
@@ -2075,9 +2075,7 @@ function renderSidebarEvent(evt, isPast) {
         var payload = {
             secondary_timezone: document.getElementById('settingSecondaryTz').value,
             default_reminder_minutes: parseInt(document.getElementById('settingDefaultReminder').value, 10),
-            gotify_enabled: document.getElementById('settingGotifyEnabled').checked,
-            gotify_url: document.getElementById('settingGotifyUrl').value.trim(),
-            gotify_token: document.getElementById('settingGotifyToken').value.trim()
+            gotify_enabled: document.getElementById('settingGotifyEnabled').checked
         };
         if (!window.isDemo) {
             var res = await makeApiCall('update_settings', { settings: payload });

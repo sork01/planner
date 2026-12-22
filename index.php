@@ -564,16 +564,14 @@ $displayName = htmlspecialchars($user['display_name']);
                         <button type="button" onclick="rotateFeedToken()" class="px-3 py-2 rounded-2xl border border-zinc-700 hover:bg-zinc-800 text-xs">Rotate</button>
                     </div>
                 </div>
-                <div class="border-t border-zinc-800 pt-4 space-y-3">
+                <div id="settingPushRow" class="border-t border-zinc-800 pt-4 space-y-3">
                     <div class="flex items-center justify-between">
                         <div>
-                            <div class="text-sm font-medium text-zinc-200">Gotify Push Reminders</div>
+                            <div class="text-sm font-medium text-zinc-200">Push reminders to your phone</div>
                             <div class="text-xs text-zinc-500">Send reminders even when the browser tab is closed</div>
                         </div>
                         <input id="settingGotifyEnabled" type="checkbox" class="w-4 h-4 accent-violet-500">
                     </div>
-                    <input id="settingGotifyUrl" type="url" placeholder="https://gotify.example.com" class="w-full bg-zinc-800 border border-zinc-700 rounded-2xl px-4 py-2.5 text-sm focus:outline-none focus:border-violet-500">
-                    <input id="settingGotifyToken" type="password" placeholder="App token" class="w-full bg-zinc-800 border border-zinc-700 rounded-2xl px-4 py-2.5 text-sm focus:outline-none focus:border-violet-500">
                 </div>
             </div>
             <div class="mt-6 flex gap-3">
