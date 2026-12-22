@@ -2736,6 +2736,12 @@ function renderSidebarEvent(evt, isPast) {
 
     async function init() {
         initTimeSelects();
+        // /planner/?date=YYYY-MM-DD opens on that day's week (links from the search across apps)
+        var linked = /^(\d{4})-(\d\d)-(\d\d)$/.exec(new URLSearchParams(location.search).get('date') || '');
+        if (linked) {
+            currentDate = new Date(+linked[1], +linked[2] - 1, +linked[3]);
+            miniMonthDate = new Date(currentDate.getFullYear(), currentDate.getMonth(), 1);
+        }
         await loadEvents();
         setView('week');
         setupNotifications();
