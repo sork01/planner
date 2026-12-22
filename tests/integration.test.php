@@ -127,7 +127,7 @@ echo "  CSRF token: " . substr($csrf, 0, 16) . "...\n";
 
 echo "Registering test user '$testUser'...\n";
 $res = post($ssoBase . 'api.php?action=register', [
-    'username' => $testUser,
+    'invite' => trim((string)@file_get_contents(__DIR__ . '/../../sso/data/.test_invite')), 'username' => $testUser,
     'password' => $testPassword,
     'email' => '',
 ], $csrf);
