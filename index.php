@@ -167,10 +167,10 @@ $displayName = htmlspecialchars($user['display_name']);
                     <button id="btnAgenda" onclick="setView('agenda')" class="px-3 py-1.5 text-sm font-medium transition">Agenda</button>
                 </div>
                 <button onclick="goToday()" class="text-sm bg-zinc-800 hover:bg-zinc-700 px-3 py-1.5 rounded-full transition">Today</button>
-                <button onclick="navPrev()" class="p-1.5 hover:bg-zinc-800 rounded-lg transition">
+                <button onclick="navPrev()" aria-label="Previous" class="p-1.5 hover:bg-zinc-800 rounded-lg transition">
                     <svg class="w-4 h-4 md:w-5 md:h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 19l-7-7 7-7"/></svg>
                 </button>
-                <button onclick="navNext()" class="p-1.5 hover:bg-zinc-800 rounded-lg transition">
+                <button onclick="navNext()" aria-label="Next" class="p-1.5 hover:bg-zinc-800 rounded-lg transition">
                     <svg class="w-4 h-4 md:w-5 md:h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/></svg>
                 </button>
                 <button onclick="openCommandPalette()" class="p-1.5 hover:bg-zinc-800 rounded-lg transition text-zinc-400 hover:text-zinc-200 hidden md:inline-flex items-center gap-1 text-xs" title="Command Palette (Ctrl/Cmd+K)">
@@ -658,7 +658,7 @@ $displayName = htmlspecialchars($user['display_name']);
     <div id="mobileSidebar" class="fixed right-0 top-0 bottom-0 w-80 max-w-full bg-zinc-900 z-50 transform translate-x-full transition-transform duration-200 overflow-y-auto scrollbar-thin no-print">
         <div class="p-4 border-b border-zinc-800 flex justify-between items-center">
             <h3 class="font-semibold text-lg">Events</h3>
-            <button onclick="toggleMobileSidebar()" class="p-2 hover:bg-zinc-800 rounded-lg">
+            <button onclick="toggleMobileSidebar()" aria-label="Close menu" class="p-2 hover:bg-zinc-800 rounded-lg">
                 <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
             </button>
         </div>

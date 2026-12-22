@@ -869,9 +869,9 @@ html += '<div class="border-r border-zinc-800' + todayClass + '" data-drop-date=
         var html = '';
 
         html += '<div class="flex items-center justify-between px-3 py-2 bg-zinc-900 border-b border-zinc-800">';
-        html += '<button onclick="navPrev()" class="p-1.5 hover:bg-zinc-800 rounded-lg"><svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 19l-7-7 7-7"/></svg></button>';
+        html += '<button onclick="navPrev()" aria-label="Previous" class="p-1.5 hover:bg-zinc-800 rounded-lg"><svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 19l-7-7 7-7"/></svg></button>';
         html += '<span class="text-sm font-medium">' + dayLabel + '</span>';
-        html += '<button onclick="navNext()" class="p-1.5 hover:bg-zinc-800 rounded-lg"><svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/></svg></button>';
+        html += '<button onclick="navNext()" aria-label="Next" class="p-1.5 hover:bg-zinc-800 rounded-lg"><svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/></svg></button>';
         html += '</div>';
         var marks = periodMarks(dateStr);
         if (marks) html += '<div class="flex justify-center gap-1 py-1 border-b border-zinc-800">' + marks + '</div>';
@@ -1126,7 +1126,7 @@ function renderSidebarEvent(evt, isPast) {
             'onclick="window._editEvent(\'' + evt.id + '\')">' +
             '<div class="flex items-center justify-between">' +
             '<div class="flex items-center gap-2 min-w-0">' +
-            (evt.type === 'task' ? '<button onclick="event.stopPropagation();window._toggleComplete(\'' + evt.id + '\')" class="w-4 h-4 rounded border ' + (evt.completed ? 'bg-violet-500 border-violet-500' : 'border-zinc-600 hover:border-violet-500') + ' flex items-center justify-center shrink-0">' +
+            (evt.type === 'task' ? '<button onclick="event.stopPropagation();window._toggleComplete(\'' + evt.id + '\')" aria-label="' + (evt.completed ? 'Mark as not done' : 'Mark as done') + '" class="w-4 h-4 rounded border ' + (evt.completed ? 'bg-violet-500 border-violet-500' : 'border-zinc-600 hover:border-violet-500') + ' flex items-center justify-center shrink-0">' +
                 (evt.completed ? '<svg class="w-3 h-3 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="3" d="M5 13l4 4L19 7"/></svg>' : '') +
             '</button>' : '') +
             '<div class="font-medium text-sm truncate evt-title" style="color:' + color.text + '">' + TYPE_ICONS[evt.type] + ' ' + escHtml(evt.title) + recurrenceLabel2 + '</div>' +
