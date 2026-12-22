@@ -1,6 +1,7 @@
 <?php
 require_once __DIR__ . '/../sso/auth.php';
 require_once __DIR__ . '/src/PlannerFunctions.php';
+require_once __DIR__ . '/src/AppCalendars.php';
 require 'config.php';
 require_once __DIR__ . '/src/CalendarFeed.php';
 require_once __DIR__ . '/src/PeriodFunctions.php';
@@ -108,6 +109,9 @@ if ($method === 'GET') {
     unset($settings['gotify_url'], $settings['gotify_token']);   // left over from the old per-user set-up
     $settings['push_available'] = in_array($username, REMINDER_PUSH_USERS, true);
     $data['settings'] = $settings;
+    $apps = appCalendars($username, $settings['hidden_app_calendars'] ?? [], date('Y-m-d'));
+    $data['calendars'] = array_merge($data['calendars'], $apps['calendars']);
+    $data['events'] = array_merge($data['events'], $apps['events']);
     $period = withLockedData($periodFile, fn($d) => ['save' => false, 'data' => $d]);
     // null (not an empty history) when it could not be read.
     $data['period'] = $period['ok'] ? periodData($period['data']) : null;
@@ -524,6 +528,9 @@ if ($method === 'POST') {
         $tx = withLockedData($dataFile, function ($data) use ($incoming, $username) {
             $settings = $data['settings'] ?? [];
             $allowedKeys = ['secondary_timezone', 'default_reminder_minutes', 'gotify_enabled', 'local_calendar_visible'];
+            if (is_array($incoming['hidden_app_calendars'] ?? null)) {
+                $settings['hidden_app_calendars'] = array_values(array_intersect(array_keys(APP_CALENDARS), $incoming['hidden_app_calendars']));
+            }
             foreach ($allowedKeys as $k) {
                 if (array_key_exists($k, $incoming)) {
                     $settings[$k] = $incoming[$k];

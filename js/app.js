@@ -567,11 +567,11 @@ function initTimeSelects() {
 
         return '<div class="cal-event absolute rounded-lg px-2 py-1 text-xs overflow-hidden z-20 cursor-pointer select-none' + completedClass + '" ' +
             'style="' + posStyle + 'background:' + color.bg + ';border-left:3px solid ' + color.border + ';" ' +
-            'draggable="true" data-event-id="' + evt.id + '" data-date="' + dateStr + '" ' +
+            'draggable="' + !evt.readonly + '" data-event-id="' + evt.id + '" data-date="' + dateStr + '" ' +
             'onclick="event.stopPropagation();window._previewEvent(\'' + evt.id + '\', event)" title="' + escHtml(evt.title + (evt.location ? ' \u2014 ' + evt.location : '')) + '">' +
             '<div class="font-medium truncate evt-title" style="color:' + color.text + '">' + TYPE_ICONS[evt.type] + ' ' + escHtml(evt.title) + recurrenceBadge + (evt.completed ? ' ✓' : '') + '</div>' +
             (timeLabel && height >= 36 ? '<div class="text-zinc-400 truncate">' + timeLabel + '</div>' : '') +
-            '<div class="resize-handle" data-resize-id="' + evt.id + '"></div>' +
+            (evt.readonly ? '' : '<div class="resize-handle" data-resize-id="' + evt.id + '"></div>') +
             '</div>';
     }
 
@@ -668,7 +668,7 @@ html += '<div class="border-r border-zinc-800' + todayClass + '" data-drop-date=
                     if (isEnd && evt.end_time) label = label + ' ' + formatTime(evt.end_time);
                     html += '<div class="cal-event text-xs px-1.5 py-0.5 rounded truncate mb-0.5 cursor-pointer' + completedClass + '" ' +
                         'style="background:' + color.bg + ';color:' + color.text + ';border-left:2px solid ' + color.border + ';" ' +
-                        'draggable="true" data-event-id="' + evt.id + '" ' +
+                        'draggable="' + !evt.readonly + '" data-event-id="' + evt.id + '" ' +
                         'onclick="window._editEvent(\'' + evt.id + '\')">' +
                         TYPE_ICONS[evt.type] + ' <span class="evt-title">' + label + '</span>' +
                         (evt.completed ? ' ✓' : '') +
@@ -687,7 +687,7 @@ html += '<div class="border-r border-zinc-800' + todayClass + '" data-drop-date=
                     var completedClass = evt.completed ? ' completed-event' : '';
                     html += '<div class="cal-event text-xs px-1.5 py-0.5 rounded truncate mb-0.5 cursor-pointer' + completedClass + '" ' +
                         'style="background:' + color.bg + ';color:' + color.text + ';border-left:2px solid ' + color.border + ';" ' +
-                        'draggable="true" data-event-id="' + evt.id + '" ' +
+                        'draggable="' + !evt.readonly + '" data-event-id="' + evt.id + '" ' +
                         'onclick="window._editEvent(\'' + evt.id + '\')">' +
                         TYPE_ICONS[evt.type] + ' <span class="evt-title">' + escHtml(evt.title) + '</span>' +
                         (evt.completed ? ' ✓' : '') + '</div>';
@@ -886,7 +886,7 @@ html += '<div class="border-r border-zinc-800' + todayClass + '" data-drop-date=
                 var timeLabel = evt.all_day ? 'All day' : (evt.start_time ? formatTime(evt.start_time) : '') + (evt.end_time ? ' \u2013 ' + formatTime(evt.end_time) : '');
                 html += '<div class="cal-event text-sm px-3 py-2 rounded-lg cursor-pointer' + completedClass + '" ' +
                     'style="background:' + color.bg + ';color:' + color.text + ';border-left:3px solid ' + color.border + ';" ' +
-                    'draggable="true" data-event-id="' + evt.id + '" ' +
+                    'draggable="' + !evt.readonly + '" data-event-id="' + evt.id + '" ' +
                     'onclick="window._editEvent(\'' + evt.id + '\')">' +
                     TYPE_ICONS[evt.type] + ' <span class="evt-title">' + escHtml(evt.title) + '</span>' +
                     (timeLabel ? ' <span class="text-zinc-400 text-xs">' + timeLabel + '</span>' : '') +
@@ -1004,7 +1004,7 @@ html += '<div class="border-r border-zinc-800' + todayClass + '" data-drop-date=
                 }
                 html += '<div class="' + (mobile ? 'text-[9px] px-0.5 py-px' : 'text-xs px-1.5 py-0.5') + ' rounded truncate cursor-pointer cal-event' + completedClass2 + '" ' +
                     'style="background:' + color.bg + ';color:' + color.text + ';border-left:2px solid ' + color.border + ';" ' +
-                    'draggable="true" data-event-id="' + evt.id + '" ' +
+                    'draggable="' + !evt.readonly + '" data-event-id="' + evt.id + '" ' +
                     'onclick="event.stopPropagation();window._editEvent(\'' + evt.id + '\')">' +
                     '<span class="evt-title">' + evtLabel + '</span>' + (evt.completed ? ' ✓' : '') + '</div>';
             });
@@ -1131,9 +1131,9 @@ function renderSidebarEvent(evt, isPast) {
             '</button>' : '') +
             '<div class="font-medium text-sm truncate evt-title" style="color:' + color.text + '">' + TYPE_ICONS[evt.type] + ' ' + escHtml(evt.title) + recurrenceLabel2 + '</div>' +
             '</div>' +
-            '<button onclick="event.stopPropagation();window._quickDelete(\'' + evt.id + '\')" class="opacity-0 group-hover:opacity-100 text-zinc-500 hover:text-red-400 transition shrink-0 ml-2" title="Delete">' +
+            (evt.readonly ? '' : '<button onclick="event.stopPropagation();window._quickDelete(\'' + evt.id + '\')" class="opacity-0 group-hover:opacity-100 text-zinc-500 hover:text-red-400 transition shrink-0 ml-2" title="Delete">' +
             '<svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>' +
-            '</button></div>' +
+            '</button>') + '</div>' +
             '<div class="text-xs text-zinc-500 mt-0.5">' + dateLabel + (timeLabel && timeLabel !== dateLabel ? ' \u00b7 ' + timeLabel : '') + '</div>' +
             (evt.location ? '<div class="text-xs text-zinc-500 mt-0.5 flex items-center gap-1">' +
                 '<span class="truncate">\ud83d\udccd ' + escHtml(evt.location) + '</span>' +
@@ -1259,6 +1259,8 @@ function renderSidebarEvent(evt, isPast) {
     function openEditModal(id) {
         var evt = events.find(function(e) { return e.id === id; });
         if (!evt) return;
+        // From another app: it is changed there, so show it instead.
+        if (evt.readonly) { setTimeout(function() { window._previewEvent(id, null); }, 0); return; }
         document.getElementById('modalTitle').textContent = 'Edit Event';
         document.getElementById('eventId').value = evt.id;
         document.getElementById('eventTitle').value = evt.title;
@@ -1688,15 +1690,16 @@ function renderSidebarEvent(evt, isPast) {
     function renderLinkedCalendars() {
         var section = document.getElementById('linkedCalendarsSection');
         var list = document.getElementById('linkedCalendarsList');
+        var feeds = linkedCalendars.filter(function(c) { return !c.app; });
         if (!section || !list) return;
-        if (!linkedCalendars.length) {
+        if (!feeds.length) {
             section.classList.add('hidden');
             list.innerHTML = '';
             return;
         }
         section.classList.remove('hidden');
         list.innerHTML = '';
-        linkedCalendars.forEach(function(cal) {
+        feeds.forEach(function(cal) {
             var row = document.createElement('div');
             row.className = 'bg-zinc-800 rounded-2xl px-4 py-3 flex items-center gap-3';
 
@@ -1962,6 +1965,8 @@ function renderSidebarEvent(evt, isPast) {
             if (calKey === 'local') {
                 userSettings.local_calendar_visible = visible;
                 await makeApiCall('update_settings', { settings: { local_calendar_visible: visible } });
+            } else if (calKey.indexOf('app:') === 0) {
+                await makeApiCall('update_settings', { settings: { hidden_app_calendars: linkedCalendars.filter(function(c) { return c.app && hiddenCalendars[c.id]; }).map(function(c) { return c.id; }) } });
             } else {
                 await makeApiCall('update_calendar', { id: calKey, visible: visible });
             }
@@ -2017,7 +2022,9 @@ function renderSidebarEvent(evt, isPast) {
                 return '<span class="text-[11px] px-2 py-0.5 rounded-full bg-zinc-800 text-zinc-300">' + escHtml(label) + '</span>';
             }).join('') + '</div>';
         }
-        html += '<div class="flex items-center gap-2 pt-2 border-t border-zinc-800">' +
+        if (evt.readonly) html += '<div class="pt-2 border-t border-zinc-800">' +
+            '<a href="' + escHtml(evt.app_url) + '" class="block text-center py-1.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-xs font-medium transition">' + escHtml(evt.app_label) + ' \u2197</a></div>';
+        else html += '<div class="flex items-center gap-2 pt-2 border-t border-zinc-800">' +
             '<button onclick="window._toggleComplete(\'' + evt.id + '\');closeEventPopover()" class="flex-1 py-1.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-xs font-medium transition">' + (evt.completed ? 'Reopen' : 'Complete') + '</button>' +
             '<button onclick="closeEventPopover();window._editEvent(\'' + evt.id + '\')" class="flex-1 py-1.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-xs font-medium transition">Edit</button>' +
             '<button onclick="closeEventPopover();window._quickDelete(\'' + evt.id + '\')" class="py-1.5 px-3 rounded-xl border border-red-800 text-red-400 hover:bg-red-900/30 text-xs transition">Delete</button>' +
@@ -2296,6 +2303,7 @@ function renderSidebarEvent(evt, isPast) {
     function renderManageList() {
         var list = document.getElementById('manageList');
         var filtered = events.slice();
+        filtered = filtered.filter(function(e) { return !e.readonly; });
         if (manageFilterType === 'imported') {
             filtered = filtered.filter(function(e) { return !!e.import_source || !!e.import_uid; });
         } else if (manageFilterType !== 'all') {

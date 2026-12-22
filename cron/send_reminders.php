@@ -8,6 +8,7 @@ if (PHP_SAPI !== 'cli') {
 }
 require_once __DIR__ . '/../config.php';
 require_once __DIR__ . '/../src/PlannerFunctions.php';
+require_once __DIR__ . '/../src/AppCalendars.php';
 require_once __DIR__ . '/../../lib/gotify.php';
 
 $dryRun = in_array('--dry-run', $argv, true);
@@ -31,6 +32,8 @@ $sentCount = 0;
 foreach (REMINDER_PUSH_USERS as $user) {
     $data = json_decode((string)@file_get_contents(DATA_DIR . $user . '_events.json'), true);
     if (!is_array($data)) continue;
+    // House viewings have a time too; the other app calendars are all-day and never remind.
+    $data['events'] = array_merge($data['events'] ?? [], appCalendars($user, [], date('Y-m-d'))['events']);
     foreach (dueReminders($data, $sentMap, $now) as $due) {
         if ($dryRun) {
             echo "would send: {$due['title']} / {$due['message']}\n";

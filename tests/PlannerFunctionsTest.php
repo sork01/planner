@@ -566,6 +566,38 @@ assert_eq($first['message'], 'Starting at 14:00 · Solna', 'Time and place in th
 assert_eq($titles($at('13:46'), [$first['key'] => 1]), ['Early'], 'A sent reminder is not repeated');
 assert_eq($titles($at('13:45'), [], ['settings' => [], 'events' => $cal['events']]), [], 'Off unless switched on');
 
+echo "\nTest 42: appCalendars\n";
+require_once __DIR__ . '/../src/AppCalendars.php';
+$www = sys_get_temp_dir() . '/planner_apps_' . bin2hex(random_bytes(4));
+foreach (['hemkoll/src', 'hemkoll/data', 'housematch/src', 'housematch/data/viewings', 'travel/data/watches'] as $d) mkdir("$www/$d", 0775, true);
+$real = dirname(__DIR__, 2);
+copy("$real/hemkoll/src/Hemkoll.php", "$www/hemkoll/src/Hemkoll.php");
+copy("$real/housematch/src/Viewings.php", "$www/housematch/src/Viewings.php");
+touch("$www/hemkoll/config.php");
+$put = fn($f, $d) => file_put_contents("$www/$f", json_encode($d));
+$put('hemkoll/data/Ann.json', ['items' => [['id' => 'i1', 'name' => 'Diskmaskin', 'warrantyEnd' => '2027-05-01'], ['id' => 'i2', 'name' => 'Gammal', 'warrantyEnd' => '2020-01-01']],
+    'jobs' => [['id' => 'j1', 'name' => 'Rensa filter', 'itemId' => 'i1', 'interval' => ['unit' => 'months', 'every' => 1], 'lastDone' => '2026-12-10', 'notes' => ''],
+               ['id' => 'j2', 'name' => 'Sen', 'itemId' => null, 'interval' => ['unit' => 'days', 'every' => 1], 'lastDone' => '2026-12-01', 'notes' => '']]]);
+$put('housematch/data/viewings/ann+bo.json', ['h1' => ['when' => '2027-01-03T23:30', 'status' => 'booked', 'address' => 'Gatan 1', 'municipality' => 'Tyresö', 'url' => 'https://x/1', 'note' => ''],
+    'h2' => ['when' => '2027-01-04T10:00', 'status' => 'passed', 'address' => 'Gatan 2', 'municipality' => '', 'url' => '', 'note' => '']]);
+$trip = ['active' => true, 'id' => 't1', 'label' => 'Prag', 'origin' => 'STO', 'destination' => 'PRG', 'depart_from' => '2027-08-26', 'depart_to' => '2027-08-26', 'return_from' => '2027-08-29', 'return_to' => '2027-08-29', 'currency' => 'SEK', 'hits' => [['price' => 1250], ['price' => 1400]]];
+$put('travel/data/watches/Ann.json', [$trip, ['id' => 't2', 'return_to' => '2027-09-05'] + $trip, ['id' => 't3', 'active' => false] + $trip]);
+$apps = appCalendars('Ann', ['app:travel'], '2026-12-22', $www);
+$by = array_column($apps['events'], null, 'title');
+assert_eq(array_keys($by), ['Sen', 'Rensa filter (Diskmaskin)', 'Garantin går ut: Diskmaskin', 'Visning: Gatan 1', '✈ Prag'], 'jobs, a live warranty, a viewing and a trip with fixed dates');
+assert_eq($by['Sen']['date'], '2026-12-22', 'an overdue job is shown today');
+assert_eq($by['Rensa filter (Diskmaskin)']['date'], '2027-01-10', 'a job is shown on its due date');
+assert_eq([$by['Visning: Gatan 1']['start_time'], $by['Visning: Gatan 1']['end_time'], $by['Visning: Gatan 1']['all_day']], ['23:30', '23:59', false], 'a late viewing ends the same day');
+assert_eq([$by['✈ Prag']['date'], $by['✈ Prag']['end_date'], str_contains($by['✈ Prag']['description'], '1 250 SEK')], ['2027-08-26', '2027-08-29', true], 'trip dates and lowest price');
+assert_eq(array_column($apps['calendars'], 'visible', 'id'), ['app:hemkoll' => true, 'app:housematch' => true, 'app:travel' => false], 'a hidden calendar stays listed');
+assert_eq(array_unique(array_column($apps['events'], 'readonly')), [true], 'everything is read-only');
+assert_eq(count(appCalendars('bo', [], '2026-12-22', $www)['events']), 1, 'the partner sees the viewing, and nothing else of mine');
+assert_eq(appCalendars('nobody', [], '2026-12-22', $www), ['calendars' => [], 'events' => []], 'nothing for a stranger');
+$viewing = ['settings' => ['gotify_enabled' => true], 'events' => $apps['events']];
+date_default_timezone_set('Europe/Berlin');
+assert_eq(array_column(dueReminders($viewing, [], strtotime('2027-01-03 23:15')), 'title'), ['Visning: Gatan 1'], 'a viewing reminds like an event');
+exec('rm -rf ' . escapeshellarg($www));
+
 // ============================================================
 $total = $passed + $failed;
 echo "\n" . str_repeat('=', 50) . "\n";
