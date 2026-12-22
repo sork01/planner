@@ -1,3 +1,4 @@
+RedirectMatch 404 ^/planner/(data|tests|cron|src)(/|$)
 RedirectMatch 404 /\.git
 Options -Indexes
 
