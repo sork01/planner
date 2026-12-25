@@ -26,7 +26,7 @@ $displayName = htmlspecialchars($user['display_name']);
     <title>Planner</title>
     <link rel="stylesheet" href="css/tailwind.css?v=<?= filemtime(__DIR__ . '/css/tailwind.css') ?>">
     <style>
-        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
+        @import "/lib/fonts/inter.css";
         body { font-family: 'Inter', system-ui, sans-serif; }
         .cal-event { transition: opacity 0.15s, transform 0.15s; }
         .cal-event:hover { opacity: 0.85; transform: scale(1.02); }
