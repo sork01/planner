@@ -538,7 +538,7 @@ function initTimeSelects() {
             var today = isToday(d);
             el.className = 'py-2 px-1 text-center text-sm week-day-header' + (today ? ' is-today font-semibold' : ' text-zinc-400');
             el.innerHTML = '<span class="block text-xs">' + DAY_NAMES[i] + '</span>' +
-                '<span class="block text-lg' + (today ? ' bg-violet-600 rounded-full w-8 h-8 leading-8 mx-auto' : '') + '">' + d.getDate() + '</span>' +
+                '<span class="block text-lg' + (today ? ' bg-violet-600 text-white rounded-full w-8 h-8 leading-8 mx-auto' : '') + '">' + d.getDate() + '</span>' +
                 periodMarks(formatDate(d));
         }
     }

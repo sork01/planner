@@ -207,7 +207,7 @@ $displayName = htmlspecialchars($user['display_name']);
                         <div id="dayHead5" class="py-2 px-1 text-center text-sm"></div>
                         <div id="dayHead6" class="py-2 px-1 text-center text-sm"></div>
                     </div>
-                    <div id="weekGrid" class="flex-1 overflow-y-auto scrollbar-thin">
+                    <div id="weekGrid" tabindex="0" role="region" aria-label="Hours of the week" class="flex-1 overflow-y-auto scrollbar-thin">
                     </div>
                 </div>
                 <div id="monthView" class="flex-1 overflow-y-auto scrollbar-thin hidden">

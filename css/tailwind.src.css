@@ -1,3 +1,6 @@
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
+
+/* Small grey text at 4.5:1 or better on every ground used here (WCAG AA). Borders and backgrounds keep the darker greys. */
+.text-zinc-500, .text-zinc-600 { color: #a1a1aa; }
