@@ -282,6 +282,7 @@ $displayName = htmlspecialchars($user['display_name']);
                 <div>
                     <label class="block text-sm text-zinc-400 mb-1">Title</label>
                     <input id="eventTitle" type="text" class="w-full bg-zinc-800 border border-zinc-700 rounded-2xl px-4 py-3 focus:outline-none focus:border-violet-500 transition" placeholder="Lunch with Alex tomorrow 12pm">
+                    <div id="eventWhenHint" class="text-xs text-violet-400 mt-1" role="status"></div>
                 </div>
                 <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <div>
@@ -681,6 +682,7 @@ $displayName = htmlspecialchars($user['display_name']);
     <script src="js/maps.js?v=<?= filemtime(__DIR__ . '/js/maps.js') ?>"></script>
     <script src="js/layout.js?v=<?= filemtime(__DIR__ . '/js/layout.js') ?>"></script>
     <script src="js/period.js?v=<?= filemtime(__DIR__ . '/js/period.js') ?>"></script>
+    <script src="js/when.js?v=<?= filemtime(__DIR__ . '/js/when.js') ?>"></script>
     <script src="js/app.js?v=<?= filemtime(__DIR__ . '/js/app.js') ?>"></script>
     <script>
         if ('serviceWorker' in navigator) {

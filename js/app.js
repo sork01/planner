@@ -201,82 +201,27 @@ function initTimeSelects() {
         }, 5000);
     }
 
-    function parseNaturalDate(text) {
-        var now = new Date();
-        var result = { date: null, start_time: null, end_time: null, title: text };
-        var lower = text.toLowerCase();
-
-        var dayMap = {
-            'today': 0, 'tonight': 0,
-            'tomorrow': 1, 'tmrw': 1, 'tmr': 1,
-            'monday': nextDayOffset(1), 'mon': nextDayOffset(1),
-            'tuesday': nextDayOffset(2), 'tue': nextDayOffset(2), 'tues': nextDayOffset(2),
-            'wednesday': nextDayOffset(3), 'wed': nextDayOffset(3),
-            'thursday': nextDayOffset(4), 'thu': nextDayOffset(4), 'thur': nextDayOffset(4), 'thurs': nextDayOffset(4),
-            'friday': nextDayOffset(5), 'fri': nextDayOffset(5),
-            'saturday': nextDayOffset(6), 'sat': nextDayOffset(6),
-            'sunday': nextDayOffset(0), 'sun': nextDayOffset(0)
-        };
-
-        function nextDayOffset(targetDay) {
-            var current = now.getDay();
-            var diff = targetDay - current;
-            if (diff <= 0) diff += 7;
-            return diff;
+    // The title is read as it is typed (js/when.js) and moves the date, time and repeat fields, so what will be saved is always
+    // in sight. It stops as soon as the user has set one of those fields by hand, and never touches an event that exists.
+    var titleWhen = null, whenByHand = false;
+    function applyTitleWhen() {
+        var hint = document.getElementById('eventWhenHint');
+        var r = readWhen(document.getElementById('eventTitle').value, new Date());
+        titleWhen = !whenByHand && !document.getElementById('eventId').value && r.found ? r : null;
+        hint.textContent = titleWhen ? '📅 ' + new Date(r.date + 'T12:00').toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' }) + (r.start ? ', ' + r.start + '–' + r.end : '') +
+            (r.repeat ? ', ' + ({ daily: 'every day', weekly: 'every week', monthly: 'every month', yearly: 'every year' })[r.repeat] : '') + ' · saved as “' + r.title + '”' : '';
+        if (!titleWhen) return;
+        document.getElementById('eventDate').value = r.date;
+        if (r.start) {
+            document.getElementById('eventStart').value = r.start;
+            document.getElementById('eventEnd').value = r.end;
+            syncHiddenToSelects();
         }
-
-        var timeRegex = /(\d{1,2})(?::(\d{2}))?\s*(am|pm)?/i;
-        var timeMatch = text.match(timeRegex);
-        if (timeMatch) {
-            var h = parseInt(timeMatch[1]);
-            var m = timeMatch[2] ? parseInt(timeMatch[2]) : 0;
-            var ampm = (timeMatch[3] || '').toLowerCase();
-            if (ampm === 'pm' && h !== 12) h += 12;
-            else if (ampm === 'am' && h === 12) h = 0;
-            else if (!ampm && h >= 1 && h <= 6) h += 12;
-            result.start_time = String(h).padStart(2,'0') + ':' + String(m).padStart(2,'0');
-            var endH = Math.min(h + 1, 23);
-            result.end_time = String(endH).padStart(2,'0') + ':' + String(m).padStart(2,'0');
-            text = text.replace(timeMatch[0], '').trim();
+        if (r.repeat) {
+            var rec = document.getElementById('eventRecurrence');
+            if ([].some.call(rec.options, function(o) { return o.value === r.repeat; })) { rec.value = r.repeat; rec.dispatchEvent(new CustomEvent('change', { detail: 'title' })); }
+            if (r.byday && selectedBydays.join() !== r.byday) { selectedBydays.slice().forEach(toggleByday); toggleByday(r.byday); }
         }
-
-        var dateStr = null;
-        for (var word in dayMap) {
-            if (lower.includes(word)) {
-                var d = new Date(now.getTime() + dayMap[word] * 86400000);
-                dateStr = formatDate(d);
-                text = text.replace(new RegExp(word, 'gi'), '').trim();
-                break;
-            }
-        }
-
-        var dateRegex = /(\d{1,2})[\/\-](\d{1,2})(?:[\/\-](\d{2,4}))?/;
-        var dateMatch = text.match(dateRegex);
-        if (dateMatch && !dateStr) {
-            var mm = parseInt(dateMatch[1]);
-            var dd = parseInt(dateMatch[2]);
-            var yyyy = dateMatch[3] ? (dateMatch[3].length === 2 ? '20' + dateMatch[3] : dateMatch[3]) : now.getFullYear();
-            dateStr = yyyy + '-' + String(mm).padStart(2,'0') + '-' + String(dd).padStart(2,'0');
-            text = text.replace(dateMatch[0], '').trim();
-        }
-
-        if (dateStr) result.date = dateStr;
-        else result.date = formatDate(now);
-
-        var nextWeekMatch = text.match(/next\s+week/i);
-        if (nextWeekMatch && !dateStr) {
-            var d2 = new Date(now.getTime() + 7 * 86400000);
-            result.date = formatDate(d2);
-            text = text.replace(nextWeekMatch[0], '').trim();
-        }
-
-        if (result.start_time && !result.end_time) {
-            var endH2 = Math.min(parseInt(result.start_time.split(':')[0]) + 1, 23);
-            result.end_time = String(endH2).padStart(2,'0') + ':00';
-        }
-
-        result.title = text.replace(/\s+/g, ' ').trim() || 'New Event';
-        return result;
     }
 
     async function apiCall(action, data) {
@@ -1225,6 +1170,7 @@ function renderSidebarEvent(evt, isPast) {
         document.getElementById('modalTitle').textContent = 'Add Event';
         document.getElementById('eventId').value = '';
         document.getElementById('eventTitle').value = '';
+        whenByHand = false; applyTitleWhen();
         document.getElementById('eventDate').value = date || formatDate(new Date());
         document.getElementById('eventEndDate').value = '';
         document.getElementById('eventType').value = 'task';
@@ -1263,6 +1209,7 @@ function renderSidebarEvent(evt, isPast) {
         if (evt.readonly) { setTimeout(function() { window._previewEvent(id, null); }, 0); return; }
         document.getElementById('modalTitle').textContent = 'Edit Event';
         document.getElementById('eventId').value = evt.id;
+        titleWhen = null; document.getElementById('eventWhenHint').textContent = '';
         document.getElementById('eventTitle').value = evt.title;
         document.getElementById('eventDate').value = evt.date;
         document.getElementById('eventEndDate').value = evt.end_date || '';
@@ -1363,7 +1310,6 @@ function renderSidebarEvent(evt, isPast) {
     async function saveEvent() {
         var id = document.getElementById('eventId').value;
         var titleVal = document.getElementById('eventTitle').value.trim();
-        var parsed = parseNaturalDate(titleVal);
         var isAllDay = document.getElementById('eventAllDay').checked;
         var recurrence = document.getElementById('eventRecurrence').value;
         var recurrenceInterval = parseInt(document.getElementById('eventRecurrenceInterval').value) || 1;
@@ -1374,12 +1320,12 @@ function renderSidebarEvent(evt, isPast) {
         var attendees = attRaw ? attRaw.split(',').map(function(s) { return s.trim(); }).filter(Boolean).map(function(email) { return { email: email }; }) : [];
 
         var evt = {
-            title: parsed.title || titleVal,
-            date: document.getElementById('eventDate').value || parsed.date,
+            title: titleWhen ? titleWhen.title : titleVal,
+            date: document.getElementById('eventDate').value,
             end_date: document.getElementById('eventEndDate').value || null,
             type: document.getElementById('eventType').value,
-            start_time: isAllDay ? '' : (document.getElementById('eventStart').value || parsed.start_time || ''),
-            end_time: isAllDay ? '' : (document.getElementById('eventEnd').value || parsed.end_time || ''),
+            start_time: isAllDay ? '' : (document.getElementById('eventStart').value || ''),
+            end_time: isAllDay ? '' : (document.getElementById('eventEnd').value || ''),
             location: document.getElementById('eventLocation').value.trim(),
             description: document.getElementById('eventDesc').value.trim(),
             reminder_minutes: remRaw === '' ? null : parseInt(remRaw, 10),
@@ -2215,6 +2161,8 @@ function renderSidebarEvent(evt, isPast) {
 
     document.addEventListener('keydown', function(e) {
         if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+            // twice: from Planner's own commands on to the search over every app (lib/menu)
+            if (!document.getElementById('commandPaletteModal').classList.contains('hidden')) { closeCommandPalette(); return; }
             e.preventDefault();
             openCommandPalette();
             return;
@@ -2425,6 +2373,10 @@ function renderSidebarEvent(evt, isPast) {
         }
     }
 
+    document.getElementById('eventTitle').addEventListener('input', applyTitleWhen);
+    ['eventDate', 'eventStartHour', 'eventStartMin', 'eventEndHour', 'eventEndMin', 'eventAllDay', 'eventRecurrence'].forEach(function(id) {
+        document.getElementById(id).addEventListener('change', function(e) { if (e.detail !== 'title') { whenByHand = true; applyTitleWhen(); } });
+    });
     document.getElementById('eventRecurrence').addEventListener('change', function() {
         toggleRecurrenceEnd(this.value);
     });
@@ -2744,6 +2696,14 @@ function renderSidebarEvent(evt, isPast) {
         }
         await loadEvents();
         setView('week');
+        // /planner/?add=text opens the form with it (the quick switcher). Saving reads a date and a time out of the title, as when it is typed.
+        var wanted = (new URLSearchParams(location.search).get('add') || '').slice(0, 200);
+        if (wanted) {
+            history.replaceState(null, '', location.pathname);
+            openAddModal();
+            document.getElementById('eventTitle').value = wanted;
+            document.getElementById('eventTitle').dispatchEvent(new Event('input', { bubbles: true }));
+        }
         setupNotifications();
         initSidebarResizer();
         initMobileGestures();
