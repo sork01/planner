@@ -141,6 +141,7 @@ $displayName = htmlspecialchars($user['display_name']);
 
 /* Sizes found on this page at 390px: 31 sidebar buttons at 16x16, header icon buttons at 28x28, Logout at 46x20 */
 </style>
+<script src="/lib/menu/menu.js" defer></script>
 </head>
 <body class="bg-zinc-950 text-zinc-100 min-h-screen flex flex-col">
 
@@ -184,9 +185,8 @@ $displayName = htmlspecialchars($user['display_name']);
                 </button>
                 <?php if ($demoMode): ?>
                 <a href="/sso/?redirect=<?= urlencode('/planner/') ?>" class="text-blue-400 hover:text-blue-300 text-sm ml-2">Log in</a>
-                <?php else: ?>
-                <form method="POST" action="/sso/" class="inline ml-2"><input type="hidden" name="logout" value="1"><input type="hidden" name="csrf_token" value="<?= htmlspecialchars($csrfToken) ?>"><input type="hidden" name="redirect" value="/planner/"><button type="submit" class="text-red-400 hover:text-red-300 text-sm">Logout</button></form>
                 <?php endif; ?>
+                <app-menu class="ml-2" name="<?= $displayName ?>"></app-menu>
             </div>
         </div>
 
