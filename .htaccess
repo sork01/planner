@@ -7,6 +7,8 @@ Options -Indexes
     RewriteBase /planner/
     RewriteCond %{HTTPS} off
     RewriteRule ^(.*)$ https://%{HTTP_HOST}%{REQUEST_URI} [L,R=301]
+    # The link to a question about times (meet.php): short enough to read out
+    RewriteRule ^m/([a-hjkmnp-z2-9]{12})$ m.php?p=$1 [L]
 </IfModule>
 
 <IfModule mod_headers.c>

@@ -11,6 +11,13 @@ if ($demoMode) {
 }
 
 $username = $user['username'];
+$newAnswers = 0;
+if (!$demoMode) {
+    require_once __DIR__ . '/src/Polls.php';
+    foreach (pollsOf(preg_replace('/[^a-zA-Z0-9_-]/', '', $username), time()) as $poll) {
+        if ($poll['chosen'] === null) $newAnswers += count(array_filter($poll['answers'], fn($a) => $a['at'] > $poll['seen']));
+    }
+}
 $csrfToken = ssoGenerateCsrfToken();
 $displayName = htmlspecialchars($user['display_name']);
 ?>
@@ -228,6 +235,9 @@ $displayName = htmlspecialchars($user['display_name']);
                         <button onclick="exportICS()" class="text-xs bg-zinc-800 hover:bg-zinc-700 px-2.5 py-1 rounded-full transition" title="Export .ics">Export</button>
                         <button onclick="openImportModal()" class="text-xs bg-zinc-800 hover:bg-zinc-700 px-2.5 py-1 rounded-full transition" title="Import .ics">Import</button>
                         <button onclick="openManageModal()" class="text-xs bg-zinc-800 hover:bg-zinc-700 px-2.5 py-1 rounded-full transition" title="Manage events">Manage</button>
+<?php if (!$demoMode): ?>
+                        <a href="meet.php" class="text-xs bg-zinc-800 hover:bg-zinc-700 px-2.5 py-1 rounded-full transition" title="Ask friends which time suits them">Find a time<?= $newAnswers ? ' · ' . $newAnswers . ' new' : '' ?></a>
+<?php endif; ?>
                     </div>
                     <div class="flex items-center gap-2">
                         <div class="relative flex-1">
