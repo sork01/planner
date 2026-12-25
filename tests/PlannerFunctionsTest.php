@@ -37,6 +37,16 @@ assert_eq(count($expanded), 1, 'Single non-recurring event');
 assert_eq($expanded[0]['title'], 'Meeting', 'Title preserved');
 
 // ============================================================
+echo "\nTest 1b: weekly on several weekdays\n";
+$next = date('Y-m-d', strtotime('monday next week'));
+$days = fn(array $more) => array_map(fn($e) => (int)round((strtotime($e['date']) - strtotime($next)) / 86400), expandRecurrence([$more + ['id' => 'b', 'title' => 'B', 'date' => date('Y-m-d', strtotime("$next +1 day")),
+    'recurrence' => 'weekly', 'recurrence_byday' => 'TU,TH', 'recurrence_end' => date('Y-m-d', strtotime("$next +30 days"))]]));
+if ($days([]) !== [1, 3, 8, 10, 15, 17, 22, 24, 29]) { echo "  FAIL: Tuesdays and Thursdays " . json_encode($days([])) . "\n"; exit(1); }
+if ($days(['recurrence_interval' => 2]) !== [1, 3, 15, 17, 29]) { echo "  FAIL: every other week " . json_encode($days(['recurrence_interval' => 2])) . "\n"; exit(1); }
+if ($days(['recurrence_count' => 3]) !== [1, 3, 8]) { echo "  FAIL: three times\n"; exit(1); }
+if ($days(['recurrence_byday' => 'TU']) !== [1, 8, 15, 22, 29]) { echo "  FAIL: one weekday\n"; exit(1); }
+echo "  PASS\n";
+
 echo "\nTest 2: expandRecurrence expands weekly event\n";
 $events = [
     ['id' => 'evt_weekly', 'title' => 'Standup', 'date' => date('Y-m-d'), 'recurrence' => 'weekly'],

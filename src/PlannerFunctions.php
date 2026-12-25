@@ -137,13 +137,17 @@ function expandRecurrence($events) {
         // DatePeriod excludes the end date by default, so include $until by adding 1 second.
         $periodEnd = clone $until;
         $periodEnd->modify('+1 second');
-        $period = new DatePeriod($start, $di, $periodEnd);
+        // Weekly on chosen weekdays ("Tuesdays and Thursdays") goes day by day, in every Nth week counted from Monday.
+        $weekly = $evt['recurrence'] === 'weekly' && !empty($bydayNums);
+        $firstMonday = (clone $start)->setTime(0, 0)->modify('-' . ((int)$start->format('N') - 1) . ' days');
+        $period = new DatePeriod($start, $weekly ? new DateInterval('P1D') : $di, $periodEnd);
         $idx = 0;
         $emitted = 0;
         foreach ($period as $d) {
             if (!empty($bydayNums)) {
                 if (!in_array((int)$d->format('w'), $bydayNums, true)) continue;
             }
+            if ($weekly && $intervalN > 1 && intdiv((int)$firstMonday->diff($d)->days, 7) % $intervalN !== 0) continue;
             if ($bymonthday !== null && (int)$d->format('j') !== $bymonthday) continue;
             if ($d > $until) break;
             $dateStr = $d->format('Y-m-d');
